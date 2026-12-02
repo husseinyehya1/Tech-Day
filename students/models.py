@@ -1,7 +1,14 @@
 from django.conf import settings
 from django.db import models
+from django.utils.text import slugify
 
 from groups.models import Group
+
+
+def student_profile_picture_upload_path(instance, filename):
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'jpg'
+    safe_name = slugify(instance.name)[:50] or 'student'
+    return f'student_profiles/{instance.student_id}_{safe_name}.{ext}'
 
 
 class Student(models.Model):
@@ -15,6 +22,12 @@ class Student(models.Model):
     )
     name = models.CharField(max_length=150, verbose_name='اسم الطالب')
     student_id = models.CharField(max_length=20, unique=True, verbose_name='رقم الطالب')
+    profile_picture = models.ImageField(
+        upload_to=student_profile_picture_upload_path,
+        null=True,
+        blank=True,
+        verbose_name='الصورة الشخصية',
+    )
     group = models.ForeignKey(
         Group,
         on_delete=models.SET_NULL,
@@ -27,6 +40,11 @@ class Student(models.Model):
     education_admin = models.CharField(max_length=150, blank=True, verbose_name='الإدارة التعليمية')
     email = models.EmailField(max_length=254, blank=True, verbose_name='البريد الإلكتروني')
     phone_number = models.CharField(max_length=20, blank=True, verbose_name='رقم الهاتف')
+    national_id = models.CharField(max_length=14, blank=True, verbose_name='الرقم القومي')
+    birth_date = models.DateField(null=True, blank=True, verbose_name='تاريخ الميلاد')
+    age = models.PositiveIntegerField(null=True, blank=True, verbose_name='السن')
+    birth_governorate = models.CharField(max_length=50, blank=True, verbose_name='محافظة الميلاد')
+    gender = models.CharField(max_length=10, blank=True, verbose_name='النوع')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإضافة')
     checked_in = models.BooleanField(default=False, verbose_name='تم تسجيل دخول الفعالية')
     checked_in_at = models.DateTimeField(null=True, blank=True, verbose_name='وقت تسجيل الدخول للفعالية')
@@ -84,6 +102,23 @@ class StudentRegistration(models.Model):
     education_admin = models.CharField(max_length=150, verbose_name='الإدارة التعليمية')
     grade = models.CharField(max_length=50, blank=True, verbose_name='السنة الدراسية')
     interests = models.TextField(blank=True, verbose_name='الاهتمامات والهوايات')
+    profile_picture = models.ImageField(
+        upload_to='registration_pictures/',
+        null=True,
+        blank=True,
+        verbose_name='الصورة الشخصية',
+    )
+    national_id = models.CharField(max_length=14, blank=True, verbose_name='الرقم القومي')
+    birth_date = models.DateField(null=True, blank=True, verbose_name='تاريخ الميلاد')
+    age = models.PositiveIntegerField(null=True, blank=True, verbose_name='السن')
+    birth_governorate = models.CharField(max_length=50, blank=True, verbose_name='محافظة الميلاد')
+    gender = models.CharField(max_length=10, blank=True, verbose_name='النوع')
+    id_document = models.ImageField(
+        upload_to='registration_documents/',
+        null=True,
+        blank=True,
+        verbose_name='وثيقة التحقق من الشخصية',
+    )
     status = models.CharField(
         max_length=20,
         choices=Status.choices,

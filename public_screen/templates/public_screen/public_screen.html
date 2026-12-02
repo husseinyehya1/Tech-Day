@@ -3,6 +3,7 @@
 {% block title %}شاشة العرض العامة - Tech Day{% endblock %}
 
 {% block extra_css %}
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.css">
 <style>
     @media (max-width: 640px) {
         .backdrop-blur,
@@ -19,6 +20,10 @@
             animation: none !important;
         }
     }
+    #pp-crop-modal { display: none; }
+    #pp-crop-modal.active { display: flex; }
+    .pp-cropper-container { max-height: 60vh; width: 100%; }
+    .pp-cropper-container img { max-width: 100%; display: block; }
 </style>
 {% endblock %}
 
@@ -37,7 +42,7 @@
             <div class="text-center md:text-right flex-1">
                 <h1 class="text-xl md:text-2xl font-bold text-slate-50 mb-2">مديرية التربية والتعليم بالقليوبية</h1>
                 <h2 class="text-lg md:text-xl font-semibold text-cyan-400 mb-2">متمثلة في الفريق التقني بالقليوبية</h2>
-                <p class="text-base md:text-lg text-slate-300">في إدارة شرق شبرا الخيمة التعليمية</p>
+                <p class="text-base md:text-lg text-slate-300">في مدرسة مصطفي كامل الرسمية المتميزة للغات</p>
             </div>
         </div>
     </div>
@@ -364,6 +369,15 @@
                 <div class="lg:w-2/3 w-full bg-slate-950/30 p-1 rounded-[2.5rem] border border-slate-800/50">
                     <form method="post" class="bg-slate-900/40 p-6 md:p-8 rounded-[2.2rem] space-y-8">
                         {% csrf_token %}
+                        {% if messages %}
+                        {% for message in messages %}{% if message.tags == 'error' %}
+                        <div id="reg-form-error" class="p-4 rounded-2xl bg-rose-500/10 text-rose-400 border border-rose-500/30 text-sm font-bold flex items-center gap-3">
+                            <i data-lucide="alert-circle" class="w-5 h-5 shrink-0"></i>
+                            <span>{{ message }}</span>
+                        </div>
+                        {% endif %}{% endfor %}
+                        {% endif %}
+                        {{ reg_form_data|json_script:"reg-form-data" }}
                         
                         <div class="grid gap-6 md:grid-cols-2">
                             <!-- Name Arabic -->
@@ -372,7 +386,9 @@
                                     <i data-lucide="user" class="w-3.5 h-3.5"></i>
                                     الاسم الكامل (عربي)
                                 </label>
-                                <input id="full_name_ar" name="full_name_ar" type="text" required placeholder="مثال: محمد أحمد علي"
+                                <input id="full_name_ar" name="full_name_ar" type="text" required inputmode="text" autocomplete="name"
+                                       pattern="^[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\s]{2,80}$"
+                                       placeholder="مثال: محمد أحمد علي"
                                        class="w-full rounded-2xl bg-slate-950/50 border border-slate-800 px-4 py-3.5 text-sm text-white placeholder:text-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500/50 transition-all">
                             </div>
 
@@ -382,7 +398,9 @@
                                     <i data-lucide="type" class="w-3.5 h-3.5"></i>
                                     Full Name (English)
                                 </label>
-                                <input id="full_name_en" name="full_name_en" type="text" required placeholder="Ex: Mohamed Ahmed Ali"
+                                <input id="full_name_en" name="full_name_en" type="text" required inputmode="text" autocomplete="name"
+                                       pattern="^[A-Za-z\s]{2,120}$"
+                                       placeholder="Ex: Mohamed Ahmed Ali"
                                        class="w-full rounded-2xl bg-slate-950/50 border border-slate-800 px-4 py-3.5 text-sm text-white placeholder:text-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500/50 transition-all">
                             </div>
 
@@ -392,7 +410,8 @@
                                     <i data-lucide="mail" class="w-3.5 h-3.5"></i>
                                     البريد الإلكتروني
                                 </label>
-                                <input id="email" name="email" type="email" required placeholder="yourname@example.com"
+                                <input id="email" name="email" type="email" required inputmode="email" autocomplete="email" maxlength="120"
+                                       placeholder="yourname@example.com"
                                        class="w-full rounded-2xl bg-slate-950/50 border border-slate-800 px-4 py-3.5 text-sm text-white placeholder:text-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500/50 transition-all">
                             </div>
 
@@ -402,8 +421,40 @@
                                     <i data-lucide="phone" class="w-3.5 h-3.5"></i>
                                     رقم الهاتف (واتساب)
                                 </label>
-                                <input id="phone_number" name="phone_number" type="tel" required placeholder="01xxxxxxxxx"
+                                <input id="phone_number" name="phone_number" type="tel" required inputmode="numeric" autocomplete="tel"
+                                       maxlength="11" minlength="11" pattern="^01[0-9]{9}$" placeholder="01xxxxxxxxx"
                                        class="w-full rounded-2xl bg-slate-950/50 border border-slate-800 px-4 py-3.5 text-sm text-white placeholder:text-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500/50 transition-all">
+                            </div>
+
+                            <!-- National ID -->
+                            <div class="md:col-span-2 space-y-2 group">
+                                <label for="national_id" class="text-xs font-bold text-slate-400 group-focus-within:text-cyan-400 transition-colors flex items-center gap-2">
+                                    <i data-lucide="id-card" class="w-3.5 h-3.5"></i>
+                                    الرقم القومي <span class="text-rose-400">*</span>
+                                    <span class="text-slate-600 font-normal">(14 رقم)</span>
+                                </label>
+                                <input id="national_id" name="national_id" type="text" required inputmode="numeric"
+                                       maxlength="14" minlength="14" pattern="^[0-9]{14}$" placeholder="اكتب الرقم القومي الـ 14 رقم"
+                                       class="w-full rounded-2xl bg-slate-950/50 border border-slate-800 px-4 py-3.5 text-sm text-white placeholder:text-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500/50 transition-all font-mono tracking-widest">
+                                <div id="nid-info" class="hidden grid grid-cols-2 md:grid-cols-4 gap-2 pt-2">
+                                    <div class="bg-slate-950/40 rounded-xl border border-slate-800/50 p-3 text-center">
+                                        <p class="text-[10px] text-slate-500 uppercase">تاريخ الميلاد</p>
+                                        <p id="nid-birth-date" class="text-sm font-bold text-cyan-400">-</p>
+                                    </div>
+                                    <div class="bg-slate-950/40 rounded-xl border border-slate-800/50 p-3 text-center">
+                                        <p class="text-[10px] text-slate-500 uppercase">السن</p>
+                                        <p id="nid-age" class="text-sm font-bold text-cyan-400">-</p>
+                                    </div>
+                                    <div class="bg-slate-950/40 rounded-xl border border-slate-800/50 p-3 text-center">
+                                        <p class="text-[10px] text-slate-500 uppercase">محافظة الميلاد</p>
+                                        <p id="nid-governorate" class="text-sm font-bold text-cyan-400">-</p>
+                                    </div>
+                                    <div class="bg-slate-950/40 rounded-xl border border-slate-800/50 p-3 text-center">
+                                        <p class="text-[10px] text-slate-500 uppercase">النوع</p>
+                                        <p id="nid-gender" class="text-sm font-bold text-cyan-400">-</p>
+                                    </div>
+                                </div>
+                                <p id="nid-error" class="hidden text-[11px] text-rose-400 font-semibold"></p>
                             </div>
 
                             <!-- School Name -->
@@ -476,6 +527,68 @@
                             </label>
                             <textarea id="interests" name="interests" rows="3" placeholder="كلمنا عن نفسك شوية.. بتحب البرمجة؟ الجرافيك؟ الروبوتات؟"
                                       class="w-full rounded-2xl bg-slate-950/50 border border-slate-800 px-4 py-3.5 text-sm text-white placeholder:text-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500/50 transition-all resize-none"></textarea>
+                        </div>
+
+                        <!-- Profile Picture -->
+                        <div class="space-y-3 group">
+                            <label class="text-xs font-bold text-slate-400 group-focus-within:text-cyan-400 transition-colors flex items-center gap-2">
+                                <i data-lucide="camera" class="w-3.5 h-3.5"></i>
+                                الصورة الشخصية <span class="text-slate-600 font-normal">(اختياري)</span>
+                            </label>
+                            <div class="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                                <div id="pp-preview-wrap" class="relative w-24 h-24 rounded-2xl bg-slate-950/60 border-2 border-dashed border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                                    <i data-lucide="user" class="w-8 h-8 text-slate-600" id="pp-placeholder-icon"></i>
+                                    <img id="pp-preview" class="hidden w-full h-full object-cover" alt="preview">
+                                </div>
+                                <div class="flex-1 space-y-2 w-full">
+                                    <p class="text-[11px] text-slate-500 leading-relaxed">
+                                        يفضل تكون صورتك الشخصية واضحة، الوجه باين، وخلفية بيضاء. هيقصها لك النظام تلقائيًا.
+                                    </p>
+                                    <input type="file" id="pp-file" accept="image/*" class="hidden">
+                                    <input type="hidden" id="profile_picture" name="profile_picture">
+                                    <button type="button" id="pp-upload-btn"
+                                            class="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold transition-all border border-slate-700">
+                                        <i data-lucide="upload" class="w-4 h-4"></i>
+                                        <span>اختر صورة</span>
+                                    </button>
+                                    <button type="button" id="pp-remove-btn" class="hidden inline-flex items-center gap-2 px-3 py-2 text-rose-400 hover:text-rose-300 text-xs font-bold transition-colors">
+                                        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                                        <span>حذف</span>
+                                    </button>
+                                    <p id="pp-error" class="hidden text-[11px] text-rose-400 font-semibold"></p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- ID Document -->
+                        <div class="space-y-3 group">
+                            <label class="text-xs font-bold text-slate-400 group-focus-within:text-cyan-400 transition-colors flex items-center gap-2">
+                                <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
+                                صورة وثيقة التحقق من الشخصية <span class="text-slate-600 font-normal">(اختياري)</span>
+                            </label>
+                            <div class="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                                <div id="id-preview-wrap" class="relative w-24 h-24 rounded-2xl bg-slate-950/60 border-2 border-dashed border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                                    <i data-lucide="file-text" class="w-8 h-8 text-slate-600" id="id-placeholder-icon"></i>
+                                    <img id="id-preview" class="hidden w-full h-full object-cover" alt="id document">
+                                </div>
+                                <div class="flex-1 space-y-2 w-full">
+                                    <p class="text-[11px] text-slate-500 leading-relaxed">
+                                        صورة واضحة لبطاقة الرقم القومي أو جواز السفر. ولو عمرك أقل من 15 سنة، صورة شهادة الميلاد.
+                                    </p>
+                                    <input type="file" id="id-file" accept="image/*" class="hidden">
+                                    <input type="hidden" id="id_document" name="id_document">
+                                    <button type="button" id="id-upload-btn"
+                                            class="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold transition-all border border-slate-700">
+                                        <i data-lucide="upload" class="w-4 h-4"></i>
+                                        <span>اختر الوثيقة</span>
+                                    </button>
+                                    <button type="button" id="id-remove-btn" class="hidden inline-flex items-center gap-2 px-3 py-2 text-rose-400 hover:text-rose-300 text-xs font-bold transition-colors">
+                                        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                                        <span>حذف</span>
+                                    </button>
+                                    <p id="id-error" class="hidden text-[11px] text-rose-400 font-semibold"></p>
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Submit Button -->
@@ -732,6 +845,33 @@
     }
 </style>
 
+<!-- Crop Modal -->
+<div id="pp-crop-modal" class="fixed inset-0 z-[100] items-center justify-center bg-black/80 p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-3xl p-5 w-full max-w-lg shadow-2xl">
+        <h3 class="text-white font-bold text-lg mb-1 flex items-center gap-2">
+            <i data-lucide="crop" class="w-5 h-5 text-cyan-400"></i>
+            قص الصورة الشخصية
+        </h3>
+        <p class="text-slate-400 text-xs mb-4">حرّك واكبر/صغّر الصورة بحيث الوجه واضح في المنتصف، والخلفية بيضاء.</p>
+        <div class="pp-cropper-container rounded-2xl overflow-hidden bg-black mb-4">
+            <img id="pp-crop-image" src="" alt="">
+        </div>
+        <div id="pp-bg-warning" class="hidden mb-3 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-300 text-xs">
+            <i data-lucide="alert-triangle" class="w-4 h-4 inline ml-1"></i>
+            الخلفية مش بيضاء تمامًا. يفضّل تستخدم صورة بخلفية بيضاء.
+        </div>
+        <div class="flex gap-3">
+            <button type="button" id="pp-crop-cancel" class="flex-1 px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm font-bold transition-all">
+                إلغاء
+            </button>
+            <button type="button" id="pp-crop-confirm" class="flex-1 px-4 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-sm font-bold transition-all">
+                تأكيد القص
+            </button>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.js"></script>
 <script>
     function updateClock() {
         var element = document.getElementById("clock");
@@ -742,5 +882,427 @@
         element.textContent = hours + ":" + minutes;
     }
     setInterval(updateClock, 1000 * 30);
+
+    (function() {
+        var arName = document.getElementById('full_name_ar');
+        var enName = document.getElementById('full_name_en');
+        var phone = document.getElementById('phone_number');
+        var email = document.getElementById('email');
+        var school = document.getElementById('school');
+        var nid = document.getElementById('national_id');
+        var nidInfo = document.getElementById('nid-info');
+        var nidError = document.getElementById('nid-error');
+        var nidBirthDate = document.getElementById('nid-birth-date');
+        var nidAge = document.getElementById('nid-age');
+        var nidGovernorate = document.getElementById('nid-governorate');
+        var nidGender = document.getElementById('nid-gender');
+        var form = document.querySelector('form[method="post"]');
+
+        var AR_RE = /[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\s\u00AD]/g;
+        var EN_RE = /[^A-Za-z\s]/g;
+        var DIGIT_RE = /[^0-9]/g;
+        var SCH_RE = /[^A-Za-z\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF0-9\s\-]/g;
+        var EMAIL_RE = /[^A-Za-z0-9@._\-+]/g;
+
+        var EGYPT_GOV = {
+            '01':'القاهرة','02':'الإسكندرية','03':'بورسعيد','04':'السويس',
+            '11':'دمياط','12':'الدقهلية','13':'الشرقية','14':'القليوبية',
+            '15':'كفر الشيخ','16':'الغربية','17':'المنوفية','18':'البحيرة',
+            '19':'الإسماعيلية','21':'الجيزة','22':'بني سويف','23':'الفيوم',
+            '24':'المنيا','25':'أسيوط','26':'سوهاج','27':'قنا','28':'أسوان',
+            '29':'الأقصر','31':'البحر الأحمر','32':'الوادي الجديد','33':'مطروح',
+            '34':'شمال سيناء','35':'جنوب سيناء','88':'خارج جمهورية مصر العربية'
+        };
+
+        function parseNID(v) {
+            if (!/^[0-9]{14}$/.test(v)) return { valid: false };
+            var c = v[0];
+            if (c !== '2' && c !== '3') return { valid: false };
+            var century = c === '2' ? 1900 : 2000;
+            var year = century + parseInt(v.substring(1, 3), 10);
+            var month = parseInt(v.substring(3, 5), 10);
+            var day = parseInt(v.substring(5, 7), 10);
+            if (month < 1 || month > 12 || day < 1 || day > 31) return { valid: false };
+            var birth = new Date(year, month - 1, day);
+            if (birth.getFullYear() !== year || birth.getMonth() !== month - 1 || birth.getDate() !== day) return { valid: false };
+            var now = new Date();
+            var age = now.getFullYear() - birth.getFullYear();
+            if (now.getMonth() < birth.getMonth() || (now.getMonth() === birth.getMonth() && now.getDate() < birth.getDate())) age--;
+            if (age < 0 || age > 120) return { valid: false };
+            var govCode = v.substring(7, 9);
+            // الرقم الـ13 (index 12) هو رقم النوع، الأخير رقم تحقق
+            var gender = parseInt(v[12], 10) % 2 === 1 ? 'ذكر' : 'أنثى';
+            return {
+                valid: true,
+                birthDate: birth.getFullYear() + '-' + String(birth.getMonth()+1).padStart(2,'0') + '-' + String(birth.getDate()).padStart(2,'0'),
+                age: age,
+                governorate: EGYPT_GOV[govCode] || 'غير معروف',
+                gender: gender
+            };
+        }
+
+        function bindFilter(el, re, maxLen) {
+            if (!el) return;
+            el.addEventListener('input', function() {
+                var v = el.value.replace(re, '');
+                v = v.replace(/\s{2,}/g, ' ');
+                if (maxLen) v = v.slice(0, maxLen);
+                if (v !== el.value) {
+                    var start = el.selectionStart, end = el.selectionEnd;
+                    el.value = v;
+                    if (start !== null) {
+                        var diff = el.value.length - (v.length);
+                        try { el.setSelectionRange(Math.max(0, start - diff), Math.max(0, end - diff)); } catch(e) {}
+                    }
+                }
+            });
+            el.addEventListener('paste', function(e) {
+                var pasted = (e.clipboardData || window.clipboardData).getData('text') || '';
+                var cleaned = pasted.replace(re, '').replace(/\s{2,}/g, ' ').trim();
+                if (maxLen) cleaned = cleaned.slice(0, maxLen);
+                if (cleaned !== pasted) {
+                    e.preventDefault();
+                    el.value = cleaned;
+                    el.dispatchEvent(new Event('input'));
+                }
+            });
+        }
+
+        bindFilter(arName, AR_RE, 80);
+        bindFilter(enName, EN_RE, 120);
+        bindFilter(phone, DIGIT_RE, 11);
+        bindFilter(email, EMAIL_RE, 120);
+        bindFilter(school, SCH_RE, 150);
+        bindFilter(nid, DIGIT_RE, 14);
+
+        if (nid) {
+            nid.addEventListener('input', function() {
+                if (nid.value.length === 14) {
+                    var info = parseNID(nid.value);
+                    if (info.valid) {
+                        nidBirthDate.textContent = info.birthDate;
+                        nidAge.textContent = info.age + ' سنة';
+                        nidGovernorate.textContent = info.governorate;
+                        nidGender.textContent = info.gender;
+                        nidInfo.classList.remove('hidden');
+                        nidInfo.classList.add('grid');
+                        nidError.classList.add('hidden');
+                        nid.classList.remove('border-rose-500');
+                    } else {
+                        nidInfo.classList.add('hidden');
+                        nidInfo.classList.remove('grid');
+                        nidError.textContent = 'الرقم القومي غير صحيح.';
+                        nidError.classList.remove('hidden');
+                    }
+                } else {
+                    nidInfo.classList.add('hidden');
+                    nidInfo.classList.remove('grid');
+                    nidError.classList.add('hidden');
+                }
+            });
+        }
+
+        if (form) {
+            form.addEventListener('submit', function(e) {
+                if (arName && arName.value.trim().length < 2) {
+                    e.preventDefault();
+                    alert('الاسم العربي لازم يكون حرفين عربيين على الأقل ومينفعش أرقام أو رموز.');
+                    arName.focus();
+                    return false;
+                }
+                if (enName && enName.value.trim().length < 2) {
+                    e.preventDefault();
+                    alert('الاسم الإنجليزي لازم يكون حرفين إنجليزيين على الأقل ومينفعش أرقام أو رموز.');
+                    enName.focus();
+                    return false;
+                }
+                if (phone && !/^01[0-9]{9}$/.test(phone.value)) {
+                    e.preventDefault();
+                    alert('رقم الموبايل لازم يكون 11 رقم مصري يبدأ بـ 01 (مثال: 01012345678).');
+                    phone.focus();
+                    return false;
+                }
+                if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value)) {
+                    e.preventDefault();
+                    alert('أدخل بريد إلكتروني صحيح.');
+                    email.focus();
+                    return false;
+                }
+                if (nid && !parseNID(nid.value).valid) {
+                    e.preventDefault();
+                    alert('الرقم القومي لازم يكون 14 رقم صحيح.');
+                    nid.focus();
+                    return false;
+                }
+            });
+        }
+    })();
+
+    (function() {
+        var ppFile = document.getElementById('pp-file');
+        var ppUploadBtn = document.getElementById('pp-upload-btn');
+        var ppRemoveBtn = document.getElementById('pp-remove-btn');
+        var ppPreview = document.getElementById('pp-preview');
+        var ppPlaceholderIcon = document.getElementById('pp-placeholder-icon');
+        var ppHidden = document.getElementById('profile_picture');
+        var ppError = document.getElementById('pp-error');
+        var ppModal = document.getElementById('pp-crop-modal');
+        var ppCropImage = document.getElementById('pp-crop-image');
+        var ppCropCancel = document.getElementById('pp-crop-cancel');
+        var ppCropConfirm = document.getElementById('pp-crop-confirm');
+        var ppBgWarning = document.getElementById('pp-bg-warning');
+        var cropper = null;
+
+        function showError(msg) {
+            ppError.textContent = msg;
+            ppError.classList.remove('hidden');
+        }
+        function clearError() {
+            ppError.classList.add('hidden');
+        }
+
+        ppUploadBtn.addEventListener('click', function() { ppFile.click(); });
+
+        ppFile.addEventListener('change', function(e) {
+            var file = e.target.files[0];
+            if (!file) return;
+            if (!file.type.startsWith('image/')) {
+                showError('الملف المختار مش صورة.');
+                return;
+            }
+            if (file.size > 10 * 1024 * 1024) {
+                showError('حجم الصورة كبير جدًا (أقصى حد 10 ميجا).');
+                return;
+            }
+            clearError();
+            var reader = new FileReader();
+            reader.onload = function(ev) {
+                ppCropImage.src = ev.target.result;
+                ppModal.classList.add('active');
+                if (cropper) { cropper.destroy(); cropper = null; }
+                cropper = new Cropper(ppCropImage, {
+                    aspectRatio: 1,
+                    viewMode: 1,
+                    dragMode: 'move',
+                    autoCropArea: 0.8,
+                    background: true,
+                    responsive: true,
+                    guides: true,
+                    center: true,
+                    zoomable: true,
+                    zoomOnWheel: true,
+                    zoomOnTouch: true,
+                    movable: true,
+                    scalable: false,
+                    rotatable: true,
+                });
+                ppBgWarning.classList.add('hidden');
+            };
+            reader.readAsDataURL(file);
+        });
+
+        ppCropCancel.addEventListener('click', function() {
+            ppModal.classList.remove('active');
+            if (cropper) { cropper.destroy(); cropper = null; }
+            ppFile.value = '';
+        });
+
+        function analyzeWhiteBackground(dataUrl, callback) {
+            var img = new Image();
+            img.onload = function() {
+                var canvas = document.createElement('canvas');
+                var w = Math.min(img.width, 400);
+                var h = Math.min(img.height, 400);
+                canvas.width = w; canvas.height = h;
+                var ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, w, h);
+                var sampleSize = Math.max(3, Math.floor(Math.min(w, h) * 0.06));
+                var samples = [];
+                function isWhite(r, g, b) {
+                    return r >= 230 && g >= 230 && b >= 230 && Math.abs(r - g) <= 25 && Math.abs(g - b) <= 25;
+                }
+                var points = [];
+                for (var i = 0; i < sampleSize; i++) {
+                    var t = (i + 1) / (sampleSize + 1);
+                    points.push([Math.floor(w * t), 0]);
+                    points.push([Math.floor(w * t), h - 1]);
+                    points.push([0, Math.floor(h * t)]);
+                    points.push([w - 1, Math.floor(h * t)]);
+                }
+                var whiteCount = 0;
+                points.forEach(function(p) {
+                    var d = ctx.getImageData(p[0], p[1], 1, 1).data;
+                    if (isWhite(d[0], d[1], d[2])) whiteCount++;
+                });
+                var ratio = whiteCount / points.length;
+                callback(ratio);
+            };
+            img.src = dataUrl;
+        }
+
+        ppCropConfirm.addEventListener('click', function() {
+            if (!cropper) return;
+            var canvas = cropper.getCroppedCanvas({
+                width: 512,
+                height: 512,
+                imageSmoothingEnabled: true,
+                imageSmoothingQuality: 'high',
+            });
+            if (!canvas) {
+                showError('تعذّر قص الصورة، حاول مرة أخرى.');
+                return;
+            }
+            var dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+            analyzeWhiteBackground(dataUrl, function(ratio) {
+                if (ratio < 0.3) {
+                    ppBgWarning.classList.remove('hidden');
+                    if (!confirm('الخلفية مش بيضاء تمامًا. هل تريد المتابعة مع الصورة الحالية؟')) {
+                        return;
+                    }
+                } else {
+                    ppBgWarning.classList.add('hidden');
+                }
+                ppHidden.value = dataUrl;
+                ppPreview.src = dataUrl;
+                ppPreview.classList.remove('hidden');
+                ppPlaceholderIcon.classList.add('hidden');
+                ppRemoveBtn.classList.remove('hidden');
+                ppUploadBtn.querySelector('span').textContent = 'تغيير الصورة';
+                ppModal.classList.remove('active');
+                if (cropper) { cropper.destroy(); cropper = null; }
+                ppFile.value = '';
+                clearError();
+            });
+        });
+
+        ppRemoveBtn.addEventListener('click', function() {
+            ppHidden.value = '';
+            ppPreview.src = '';
+            ppPreview.classList.add('hidden');
+            ppPlaceholderIcon.classList.remove('hidden');
+            ppRemoveBtn.classList.add('hidden');
+            ppUploadBtn.querySelector('span').textContent = 'اختر صورة';
+            ppFile.value = '';
+            clearError();
+        });
+
+    })();
+
+    (function() {
+        var idFile = document.getElementById('id-file');
+        var idUploadBtn = document.getElementById('id-upload-btn');
+        var idRemoveBtn = document.getElementById('id-remove-btn');
+        var idPreview = document.getElementById('id-preview');
+        var idPlaceholderIcon = document.getElementById('id-placeholder-icon');
+        var idHidden = document.getElementById('id_document');
+        var idError = document.getElementById('id-error');
+
+        function showError(msg) {
+            idError.textContent = msg;
+            idError.classList.remove('hidden');
+        }
+        function clearError() {
+            idError.classList.add('hidden');
+        }
+
+        idUploadBtn.addEventListener('click', function() { idFile.click(); });
+
+        idFile.addEventListener('change', function(e) {
+            var file = e.target.files[0];
+            if (!file) return;
+            if (!file.type.startsWith('image/')) {
+                showError('الملف المختار مش صورة.');
+                return;
+            }
+            if (file.size > 15 * 1024 * 1024) {
+                showError('حجم الصورة كبير جدًا (أقصى حد 15 ميجا).');
+                return;
+            }
+            clearError();
+            var reader = new FileReader();
+            reader.onload = function(ev) {
+                // تصغير صورة الوثيقة قبل الإرسال (صور الموبايل بتكون كبيرة جدًا)
+                var img = new Image();
+                img.onload = function() {
+                    var maxSide = 1600;
+                    var scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+                    var canvas = document.createElement('canvas');
+                    canvas.width = Math.round(img.width * scale);
+                    canvas.height = Math.round(img.height * scale);
+                    var ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    var dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+                    idHidden.value = dataUrl;
+                    idPreview.src = dataUrl;
+                    idPreview.classList.remove('hidden');
+                    idPlaceholderIcon.classList.add('hidden');
+                    idRemoveBtn.classList.remove('hidden');
+                    idUploadBtn.querySelector('span').textContent = 'تغيير الوثيقة';
+                };
+                img.onerror = function() {
+                    showError('تعذّر قراءة الصورة، جرب صورة تانية.');
+                };
+                img.src = ev.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        idRemoveBtn.addEventListener('click', function() {
+            idHidden.value = '';
+            idPreview.src = '';
+            idPreview.classList.add('hidden');
+            idPlaceholderIcon.classList.remove('hidden');
+            idRemoveBtn.classList.add('hidden');
+            idUploadBtn.querySelector('span').textContent = 'اختر الوثيقة';
+            idFile.value = '';
+            clearError();
+        });
+
+    })();
+
+    (function() {
+        var form = document.querySelector('form[method="post"]');
+        if (!form) return;
+
+        // رجوع البيانات اللي اتكتبت قبل كده لو السيرفر رجّع خطأ
+        var dataEl = document.getElementById('reg-form-data');
+        var data = null;
+        try { data = dataEl ? JSON.parse(dataEl.textContent) : null; } catch (e) { data = null; }
+        if (data) {
+            Object.keys(data).forEach(function(name) {
+                var el = form.elements[name];
+                if (!el || !data[name]) return;
+                el.value = data[name];
+                el.dispatchEvent(new Event('input'));
+            });
+            var errBox = document.getElementById('reg-form-error');
+            if (errBox) errBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+
+        // منع الضغط مرتين على الإرسال
+        var submitBtn = form.querySelector('button[type="submit"]');
+        function resetBtn() {
+            form.dataset.submitting = '';
+            if (!submitBtn) return;
+            submitBtn.disabled = false;
+            submitBtn.classList.remove('opacity-60', 'cursor-wait');
+            var label = submitBtn.querySelector('span');
+            if (label) label.textContent = 'إرسال الطلب';
+        }
+        form.addEventListener('submit', function(e) {
+            if (e.defaultPrevented) return;
+            if (form.dataset.submitting === '1') { e.preventDefault(); return; }
+            form.dataset.submitting = '1';
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.classList.add('opacity-60', 'cursor-wait');
+                var label = submitBtn.querySelector('span');
+                if (label) label.textContent = 'جاري الإرسال...';
+            }
+        });
+        window.addEventListener('pageshow', resetBtn);
+    })();
 </script>
 {% endblock %}

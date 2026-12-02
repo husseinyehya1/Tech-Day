@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+
+{% block title %}حضور الجلسة - Tech Day{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto space-y-6 pb-12 px-2 sm:px-4">
+    <!-- Header -->
+    <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div class="space-y-1">
+            <div class="flex items-center gap-3">
+                <div class="p-2.5 bg-indigo-500/10 rounded-xl border border-indigo-500/20">
+                    <i data-lucide="clipboard-list" class="w-6 h-6 text-indigo-400"></i>
+                </div>
+                <h1 class="text-2xl font-black text-white tracking-tight">حضور الجلسة</h1>
+            </div>
+            <p class="text-slate-400 text-xs sm:text-sm mr-12">{{ session.workshop.title }} • {{ session.group.name }} ({{ session.group.code }})</p>
+        </div>
+        <div class="flex gap-2">
+            <a href="{% url 'attendance:scan_session_qr' session.id %}"
+               class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/20 text-cyan-400 text-xs font-black transition-all">
+                <i data-lucide="qr-code" class="w-4 h-4"></i>
+                مسح QR
+            </a>
+            <a href="{% url 'attendance:volunteer_schedule' %}"
+               class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800/50 hover:bg-slate-700/50 border border-slate-700/50 text-slate-300 text-xs font-bold transition-all">
+                <i data-lucide="chevron-right" class="w-4 h-4"></i>
+                الجدول
+            </a>
+        </div>
+    </div>
+
+    <!-- Stats -->
+    <div class="grid grid-cols-3 gap-4">
+        <div class="bg-slate-900/40 backdrop-blur-xl border border-slate-800/50 rounded-2xl p-5 text-center">
+            <div class="text-3xl font-black text-slate-100">{{ total_count }}</div>
+            <div class="text-[10px] text-slate-500 font-black uppercase tracking-widest mt-1">إجمالي الطلاب</div>
+        </div>
+        <div class="bg-emerald-500/10 backdrop-blur-xl border border-emerald-500/20 rounded-2xl p-5 text-center">
+            <div class="text-3xl font-black text-emerald-400">{{ present_count }}</div>
+            <div class="text-[10px] text-emerald-500/60 font-black uppercase tracking-widest mt-1">حاضر</div>
+        </div>
+        <div class="bg-rose-500/10 backdrop-blur-xl border border-rose-500/20 rounded-2xl p-5 text-center">
+            <div class="text-3xl font-black text-rose-400">{{ absent_count }}</div>
+            <div class="text-[10px] text-rose-500/60 font-black uppercase tracking-widest mt-1">غائب</div>
+        </div>
+    </div>
+
+    <!-- Present Students -->
+    <div class="bg-slate-900/40 backdrop-blur-xl border border-slate-800/50 rounded-[2rem] p-6 space-y-4">
+        <div class="flex items-center gap-3">
+            <div class="p-2 bg-emerald-500/10 rounded-lg border border-emerald-500/20">
+                <i data-lucide="check-circle-2" class="w-5 h-5 text-emerald-400"></i>
+            </div>
+            <h2 class="text-lg font-black text-white">الحاضرون ({{ present_count }})</h2>
+        </div>
+        <div class="space-y-2 max-h-96 overflow-y-auto custom-scrollbar pr-1">
+            {% for student in present_students %}
+            <div class="flex items-center justify-between p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/10">
+                <div class="flex items-center gap-3 min-w-0">
+                    {% if student.profile_picture %}
+                    <img src="{{ student.profile_picture.url }}" alt="{{ student.name }}"
+                         class="w-10 h-10 rounded-xl object-cover border border-emerald-500/20 cursor-zoom-in shrink-0"
+                         onclick="openLightbox(this.src)">
+                    {% else %}
+                    <div class="w-10 h-10 rounded-full bg-emerald-500/20 flex items-center justify-center text-emerald-400 font-black text-sm shrink-0">
+                        {{ student.name|slice:":1" }}
+                    </div>
+                    {% endif %}
+                    <div class="min-w-0">
+                        <div class="text-sm font-bold text-slate-100 truncate">{{ student.name }}</div>
+                        <div class="text-[10px] text-slate-500 font-mono">{{ student.student_id }}</div>
+                    </div>
+                </div>
+                <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-black shrink-0">
+                    <i data-lucide="check" class="w-3 h-3"></i>
+                    حاضر
+                </span>
+            </div>
+            {% empty %}
+            <div class="text-center py-8 text-slate-500 text-sm">لا يوجد حاضرون بعد</div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Absent Students -->
+    <div class="bg-slate-900/40 backdrop-blur-xl border border-slate-800/50 rounded-[2rem] p-6 space-y-4">
+        <div class="flex items-center gap-3">
+            <div class="p-2 bg-rose-500/10 rounded-lg border border-rose-500/20">
+                <i data-lucide="x-circle" class="w-5 h-5 text-rose-400"></i>
+            </div>
+            <h2 class="text-lg font-black text-white">الغائبون ({{ absent_count }})</h2>
+        </div>
+        <div class="space-y-2 max-h-96 overflow-y-auto custom-scrollbar pr-1">
+            {% for student in absent_students %}
+            <div class="flex items-center justify-between p-3 rounded-xl bg-rose-500/5 border border-rose-500/10">
+                <div class="flex items-center gap-3 min-w-0">
+                    {% if student.profile_picture %}
+                    <img src="{{ student.profile_picture.url }}" alt="{{ student.name }}"
+                         class="w-10 h-10 rounded-xl object-cover border border-rose-500/20 cursor-zoom-in shrink-0 grayscale"
+                         onclick="openLightbox(this.src)">
+                    {% else %}
+                    <div class="w-10 h-10 rounded-full bg-rose-500/20 flex items-center justify-center text-rose-400 font-black text-sm shrink-0">
+                        {{ student.name|slice:":1" }}
+                    </div>
+                    {% endif %}
+                    <div class="min-w-0">
+                        <div class="text-sm font-bold text-slate-100 truncate">{{ student.name }}</div>
+                        <div class="text-[10px] text-slate-500 font-mono">{{ student.student_id }}</div>
+                    </div>
+                </div>
+                <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/10 text-rose-400 text-[10px] font-black shrink-0">
+                    <i data-lucide="x" class="w-3 h-3"></i>
+                    غائب
+                </span>
+            </div>
+            {% empty %}
+            <div class="text-center py-8 text-emerald-400 text-sm font-bold">جميع الطلاب حاضرون 🎉</div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_css %}
+<style>
+.custom-scrollbar::-webkit-scrollbar { width: 4px; }
+.custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.custom-scrollbar::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 10px; }
+.custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #334155; }
+</style>
+{% endblock %}

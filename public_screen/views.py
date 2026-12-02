@@ -5,6 +5,7 @@ from django.db import transaction
 from django.db.models import Count, Q, Avg
 from django.http import Http404
 from django.shortcuts import render, redirect
+from django.urls import reverse
 from django.utils import timezone
 from django.contrib.auth import get_user_model
 import os
@@ -18,6 +19,7 @@ from techday.utils import send_email_async, get_styled_email_html, send_registra
 from attendance.models import Attendance
 from groups.models import Group
 from students.models import Student, StudentRegistration
+from students.utils import process_profile_picture, parse_egyptian_national_id
 from workshops.models import Workshop, WorkshopSession, WorkshopFeedback
 from dashboard.models import Event, AdminLog, AppVersion
 from .models import PublicForm, PublicFormField, PublicFormSubmission, PublicFormAnswer
@@ -116,6 +118,21 @@ def _extract_birth_data_from_national_id(national_id):
     return birth_date.strftime('%Y-%m-%d'), governorate, nid
 
 
+PUBLIC_REG_FORM_FIELDS = (
+    'full_name_ar', 'full_name_en', 'email', 'phone_number', 'national_id',
+    'school', 'education_admin', 'grade', 'interests',
+)
+
+
+def _registration_fail(request, msg):
+    """يحفظ البيانات اللي الطالب كتبها عشان الفورم ميتمسحش بعد الخطأ."""
+    request.session['public_reg_form'] = {
+        k: (request.POST.get(k) or '').strip() for k in PUBLIC_REG_FORM_FIELDS
+    }
+    messages.error(request, msg)
+    return redirect(reverse('public_screen:public_screen') + '#public-registration-card')
+
+
 def public_screen_view(request):
     now = timezone.localtime()
     event = Event.get_current()
@@ -134,12 +151,10 @@ def public_screen_view(request):
 
     if request.method == 'POST':
         if is_closed:
-            messages.error(request, 'عذراً، تم إغلاق باب التسجيل في هذه الفعالية حالياً.')
-            return redirect('public_screen:public_screen')
+            return _registration_fail(request, 'عذراً، تم إغلاق باب التسجيل في هذه الفعالية حالياً.')
         
         if is_full:
-            messages.error(request, 'عذراً، تم الوصول للحد الأقصى للمسجلين في هذه الفعالية.')
-            return redirect('public_screen:public_screen')
+            return _registration_fail(request, 'عذراً، تم الوصول للحد الأقصى للمسجلين في هذه الفعالية.')
         
         full_name_ar = (request.POST.get('full_name_ar') or '').strip()
         full_name_en = (request.POST.get('full_name_en') or '').strip()
@@ -149,9 +164,65 @@ def public_screen_view(request):
         education_admin = (request.POST.get('education_admin') or '').strip()
         grade = (request.POST.get('grade') or '').strip()
         interests = (request.POST.get('interests') or '').strip()
+        profile_picture_data = (request.POST.get('profile_picture') or '').strip()
+        national_id = (request.POST.get('national_id') or '').strip()
+        id_document_data = (request.POST.get('id_document') or '').strip()
         if not full_name_ar or not full_name_en or not email or not phone_number or not school or not education_admin or not grade:
-            messages.error(request, 'يرجى ملء جميع الحقول المطلوبة في نموذج التسجيل.')
-            return redirect('public_screen:public_screen')
+            return _registration_fail(request, 'يرجى ملء جميع الحقول المطلوبة في نموذج التسجيل.')
+
+        import re
+        AR_NAME_RE = re.compile(r'^[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\s]{2,80}$')
+        EN_NAME_RE = re.compile(r'^[A-Za-z\s]{2,120}$')
+        PHONE_RE = re.compile(r'^01[0-9]{9}$')
+        EMAIL_RE = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+        NID_RE = re.compile(r'^[0-9]{14}$')
+
+        if not AR_NAME_RE.match(full_name_ar):
+            return _registration_fail(request, 'الاسم العربي لازم يكون أحرف عربية فقط ومينفعش أرقام أو رموز.')
+        if not EN_NAME_RE.match(full_name_en):
+            return _registration_fail(request, 'الاسم الإنجليزي لازم يكون أحرف إنجليزية فقط ومينفعش أرقام أو رموز.')
+        if not PHONE_RE.match(phone_number):
+            return _registration_fail(request, 'رقم الموبايل لازم يكون 11 رقم مصري يبدأ بـ 01.')
+        if not EMAIL_RE.match(email):
+            return _registration_fail(request, 'أدخل بريد إلكتروني صحيح.')
+        if not NID_RE.match(national_id):
+            return _registration_fail(request, 'الرقم القومي لازم يكون 14 رقم.')
+
+        # تحليل الرقم القومي واستخراج بيانات الميلاد والنوع والمحافظة
+        nid_info = parse_egyptian_national_id(national_id)
+        if not nid_info['valid']:
+            return _registration_fail(request, nid_info['error'])
+        birth_date = nid_info['birth_date']
+        age = nid_info['age']
+        birth_governorate = nid_info['birth_governorate']
+        gender = nid_info['gender']
+
+        # الصورة الشخصية ووثيقة التحقق اختياريين: لو اترفعوا ومينفعوش بنتجاهلهم بدل ما نوقف التسجيل
+        import base64
+        import io
+        from django.core.files.base import ContentFile
+        from PIL import Image as PILImage
+
+        profile_picture_file = None
+        if profile_picture_data.startswith('data:image'):
+            try:
+                img_bytes = base64.b64decode(profile_picture_data.split(',', 1)[1])
+                if len(img_bytes) <= 10 * 1024 * 1024:
+                    profile_picture_file = process_profile_picture(ContentFile(img_bytes, name='profile_cropped.jpg'))
+            except Exception:
+                logger.exception('Failed to process registration profile picture')
+                profile_picture_file = None
+
+        id_document_file = None
+        if id_document_data.startswith('data:image'):
+            try:
+                img_bytes = base64.b64decode(id_document_data.split(',', 1)[1])
+                if len(img_bytes) <= 15 * 1024 * 1024:
+                    PILImage.open(io.BytesIO(img_bytes)).verify()
+                    id_document_file = ContentFile(img_bytes, name='id_document.jpg')
+            except Exception:
+                logger.exception('Failed to process registration ID document')
+                id_document_file = None
 
         if getattr(event, 'is_education_admin_locked', False):
             locked_admin_str = (getattr(event, 'locked_education_admin', '') or '').strip()
@@ -161,16 +232,14 @@ def public_screen_view(request):
             
             if education_admin not in locked_admins:
                 admin_names = " أو ".join(locked_admins)
-                messages.error(request, f'هذه الفعالية مخصصة لطلاب إدارة {admin_names} فقط.')
-                return redirect('public_screen:public_screen')
+                return _registration_fail(request, f'هذه الفعالية مخصصة لطلاب إدارة {admin_names} فقط.')
         
         # التحقق إذا كان الطالب مسجلاً مسبقاً في النظام (لديه حساب)
         existing_student = Student.objects.filter(Q(email__iexact=email) | Q(phone_number=phone_number)).first()
         
         if existing_student:
             if not getattr(event, 'allow_existing_students_registration', True):
-                messages.error(request, 'التسجيل في هذه الفعالية متاح للطلاب الجدد فقط. في حالة وجود مشكلة تواصل مع الإدارة.')
-                return redirect('public_screen:public_screen')
+                return _registration_fail(request, 'التسجيل في هذه الفعالية متاح للطلاب الجدد فقط. في حالة وجود مشكلة تواصل مع الإدارة.')
             # التحقق إذا كان سجل بالفعل في هذه الفعالية
             already_registered = StudentRegistration.objects.filter(
                 student=existing_student,
@@ -195,9 +264,33 @@ def public_screen_view(request):
                 education_admin=education_admin,
                 grade=grade,
                 interests=interests,
+                profile_picture=profile_picture_file,
+                national_id=national_id,
+                birth_date=birth_date,
+                age=age,
+                birth_governorate=birth_governorate,
+                gender=gender,
+                id_document=id_document_file,
                 status=StudentRegistration.Status.APPROVED,
                 approved_at=timezone.now()
             )
+            if profile_picture_file and not existing_student.profile_picture:
+                existing_student.profile_picture = profile_picture_file
+                existing_student.save(update_fields=['profile_picture'])
+            # نسخ بيانات الرقم القومي لحساب الطالب لو مش موجودة
+            updates = {}
+            if not existing_student.national_id:
+                updates['national_id'] = national_id
+            if not existing_student.birth_date:
+                updates['birth_date'] = birth_date
+            if not existing_student.age:
+                updates['age'] = age
+            if not existing_student.birth_governorate:
+                updates['birth_governorate'] = birth_governorate
+            if not existing_student.gender:
+                updates['gender'] = gender
+            if updates:
+                Student.objects.filter(pk=existing_student.pk).update(**updates)
             
             # إرسال تفاصيل الفعالية والـ QR مباشرة
             subject = f'تأكيد حجز مكان في فعالية {event.name} – EduTech Egypt'
@@ -277,6 +370,13 @@ def public_screen_view(request):
             education_admin=education_admin,
             grade=grade,
             interests=interests,
+            profile_picture=profile_picture_file,
+            national_id=national_id,
+            birth_date=birth_date,
+            age=age,
+            birth_governorate=birth_governorate,
+            gender=gender,
+            id_document=id_document_file,
         )
         subject = 'تم استلام طلب التسجيل في فعالية Tech Day – EduTech Egypt'
         text_body = (
@@ -502,6 +602,7 @@ def public_screen_view(request):
         'schedule_groups': schedule_groups,
         'schedule_matrix': schedule_matrix,
     }
+    context['reg_form_data'] = request.session.pop('public_reg_form', None)
     return render(request, 'public_screen/public_screen.html', context)
 
 

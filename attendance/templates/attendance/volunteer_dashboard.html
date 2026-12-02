@@ -75,23 +75,61 @@
     </div>
 </div>
 
-<div class="max-w-4xl mx-auto space-y-8 pb-12">
+<div class="max-w-4xl mx-auto space-y-6 sm:space-y-8 pb-12 px-2 sm:px-4">
     <!-- Welcome Header -->
     <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
         <div class="space-y-1">
-            <h1 class="text-3xl font-black text-white tracking-tight flex items-center gap-3">
+            <h1 class="text-2xl sm:text-3xl font-black text-white tracking-tight flex items-center gap-3">
                 <span class="text-cyan-400">مرحباً،</span>
                 {{ request.user.first_name|default:request.user.username }}
             </h1>
-            <p class="text-slate-400 text-sm mr-1">لوحة التحكم الميدانية - سجل الحضور وتابع ملاحظاتك بسهولة.</p>
+            <p class="text-slate-400 text-xs sm:text-sm mr-1">لوحة التحكم الميدانية - سجل الحضور وتابع ملاحظاتك بسهولة.</p>
         </div>
         <div class="flex items-center gap-3 bg-slate-900/50 backdrop-blur-xl px-4 py-2 rounded-2xl border border-slate-800/50">
             <div class="w-2 h-2 rounded-full bg-cyan-500 animate-pulse"></div>
-            <span class="text-[10px] font-black text-slate-300 uppercase tracking-widest">Volunteer Active</span>
+            <span class="text-[10px] font-black text-slate-300 uppercase tracking-widest">
+                {% if request.user.is_supervisor %}مشرف نشط{% else %}متطوع نشط{% endif %}
+            </span>
         </div>
     </div>
 
     <!-- Quick Action Cards (Mobile Focused) -->
+    <div class="grid gap-4 sm:grid-cols-3">
+        <!-- Scan Counter -->
+        <div class="group relative overflow-hidden bg-cyan-500/10 backdrop-blur-xl border border-cyan-500/20 p-6 rounded-[2rem] flex flex-col items-center justify-center text-center">
+            <div class="absolute -right-4 -top-4 w-24 h-24 bg-cyan-500/5 rounded-full blur-2xl"></div>
+            <div class="p-3 bg-cyan-500/10 rounded-2xl border border-cyan-500/20 mb-3">
+                <i data-lucide="scan-line" class="w-7 h-7 text-cyan-400"></i>
+            </div>
+            <div class="text-4xl font-black text-cyan-400 leading-none">{{ today_scans_count }}</div>
+            <div class="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-2">مسح اليوم</div>
+        </div>
+
+        <!-- Checked-in Counter -->
+        <div class="group relative overflow-hidden bg-emerald-500/10 backdrop-blur-xl border border-emerald-500/20 p-6 rounded-[2rem] flex flex-col items-center justify-center text-center">
+            <div class="absolute -right-4 -top-4 w-24 h-24 bg-emerald-500/5 rounded-full blur-2xl"></div>
+            <div class="p-3 bg-emerald-500/10 rounded-2xl border border-emerald-500/20 mb-3">
+                <i data-lucide="check-circle-2" class="w-7 h-7 text-emerald-400"></i>
+            </div>
+            <div class="text-4xl font-black text-emerald-400 leading-none">{{ checked_in_count }}<span class="text-lg text-slate-500">/{{ total_students }}</span></div>
+            <div class="text-[10px] text-slate-400 font-black uppercase tracking-widest mt-2">دخلو الفعالية</div>
+        </div>
+
+        <!-- SOS Emergency Button -->
+        <button id="sos-btn-volunteer"
+           class="group relative overflow-hidden bg-rose-500/10 backdrop-blur-xl border border-rose-500/20 p-6 rounded-[2rem] hover:bg-rose-500 hover:border-rose-400 transition-all duration-500 flex items-center justify-center gap-3">
+            <div class="absolute -right-4 -top-4 w-24 h-24 bg-rose-500/5 rounded-full blur-2xl group-hover:bg-rose-500/20 transition-all"></div>
+            <div class="p-3 bg-rose-500/20 rounded-2xl border border-rose-500/30 group-hover:scale-110 group-hover:bg-white/20 transition-all">
+                <i data-lucide="alert-triangle" class="w-7 h-7 text-rose-500 group-hover:text-white"></i>
+            </div>
+            <div class="text-right">
+                <div class="text-base font-black text-rose-500 group-hover:text-white transition-colors tracking-tight">نداء SOS</div>
+                <div class="text-[9px] text-rose-500/60 group-hover:text-white/60 font-black uppercase tracking-widest mt-1">Emergency</div>
+            </div>
+        </button>
+    </div>
+
+    <!-- Quick Action Row -->
     <div class="grid gap-4 sm:grid-cols-2">
         <!-- Main QR Scan -->
         <a href="{% url 'attendance:scan_qr' %}"
@@ -118,24 +156,70 @@
                 <div class="text-[10px] text-slate-500 font-bold uppercase tracking-widest mt-1">الجدول الزمني</div>
             </div>
         </a>
-
-        <!-- SOS Emergency Button -->
-        <button id="sos-btn-volunteer"
-           class="sm:col-span-2 group relative overflow-hidden bg-rose-500/10 backdrop-blur-xl border border-rose-500/20 p-6 rounded-[2rem] hover:bg-rose-500 hover:border-rose-400 transition-all duration-500 flex items-center justify-center gap-5">
-            <div class="absolute -right-4 -top-4 w-24 h-24 bg-rose-500/5 rounded-full blur-2xl group-hover:bg-rose-500/20 transition-all"></div>
-            <div class="p-4 bg-rose-500/20 rounded-2xl border border-rose-500/30 group-hover:scale-110 group-hover:bg-white/20 transition-all">
-                <i data-lucide="alert-triangle" class="w-8 h-8 text-rose-500 group-hover:text-white"></i>
-            </div>
-            <div class="text-right">
-                <div class="text-xl font-black text-rose-500 group-hover:text-white transition-colors tracking-tight">إرسال نداء استغاثة (SOS)</div>
-                <div class="text-[10px] text-rose-500/60 group-hover:text-white/60 font-black uppercase tracking-[0.2em] mt-1">Emergency Alert System</div>
-            </div>
-        </button>
     </div>
 
     <div class="grid gap-8 lg:grid-cols-5">
-        <!-- Violation Form (3/5) -->
+        <!-- Quick Student Lookup + Violation Form (3/5) -->
         <div class="lg:col-span-3 space-y-6">
+            <!-- Quick Student Lookup -->
+            <div class="relative group">
+                <div class="absolute -inset-1 bg-gradient-to-r from-cyan-500/10 to-indigo-500/10 rounded-[2.5rem] blur-xl opacity-50"></div>
+                <div class="relative bg-slate-900/40 backdrop-blur-xl border border-slate-800/50 rounded-[2.5rem] p-8 space-y-6">
+                    <div class="flex items-center gap-3">
+                        <div class="p-2.5 bg-cyan-500/10 rounded-xl border border-cyan-500/20">
+                            <i data-lucide="user-search" class="w-6 h-6 text-cyan-400"></i>
+                        </div>
+                        <h2 class="text-xl font-black text-white tracking-tight">بحث سريع عن طالب</h2>
+                    </div>
+
+                    <div class="flex gap-2">
+                        <div class="relative flex-1">
+                            <input id="lookup-input" type="text" placeholder="اكتب اسم الطالب أو رقمه أو الرقم القومي..."
+                                   class="w-full rounded-2xl bg-slate-950/50 border border-slate-800 px-5 py-4 text-sm text-white focus:outline-none focus:ring-2 focus:ring-cyan-500/50 transition-all placeholder:text-slate-600">
+                            <div id="lookup-results" class="absolute z-50 left-0 right-0 mt-2 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden hidden shadow-2xl max-h-60 overflow-y-auto custom-scrollbar"></div>
+                        </div>
+                        <button id="lookup-btn" class="px-6 py-4 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-sm shadow-lg shadow-cyan-500/20 transition-all active:scale-95 shrink-0">
+                            بحث
+                        </button>
+                    </div>
+
+                    <div id="lookup-result-card" class="hidden rounded-2xl bg-slate-950/50 border border-slate-800 p-6 space-y-4">
+                        <div class="flex items-center gap-4">
+                            <div class="shrink-0">
+                                <img id="lookup-avatar" src="" alt="الطالب"
+                                     class="w-20 h-20 rounded-2xl object-cover border-2 border-cyan-500/30 cursor-zoom-in shadow-lg"
+                                     onclick="openLightbox(this.src)">
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <div class="text-[10px] font-bold text-cyan-500/50 uppercase tracking-widest mb-1">اسم الطالب</div>
+                                <div id="lookup-name" class="text-xl font-black text-white truncate">--</div>
+                                <div class="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-1">رقم الطالب</div>
+                                <div id="lookup-id" class="text-sm font-mono font-bold text-cyan-400">--</div>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-2 gap-4 pt-4 border-t border-slate-800">
+                            <div>
+                                <div class="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">المجموعة</div>
+                                <div id="lookup-group" class="text-sm font-bold text-slate-200">--</div>
+                            </div>
+                            <div>
+                                <div class="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">الورشة الحالية</div>
+                                <div id="lookup-workshop" class="text-sm font-bold text-slate-200">--</div>
+                            </div>
+                            <div>
+                                <div class="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">حالة الدخول</div>
+                                <div id="lookup-status" class="text-sm font-bold">--</div>
+                            </div>
+                            <div>
+                                <div class="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">النقاط</div>
+                                <div id="lookup-points" class="text-sm font-bold text-amber-400">--</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Violation Form -->
             <div class="relative group">
                 <div class="absolute -inset-1 bg-gradient-to-r from-rose-500/10 to-orange-500/10 rounded-[2.5rem] blur-xl opacity-50"></div>
                 <div class="relative bg-slate-900/40 backdrop-blur-xl border border-slate-800/50 rounded-[2.5rem] p-8 space-y-8">
@@ -293,14 +377,20 @@ document.addEventListener('DOMContentLoaded', function() {
                             resultsContainer.innerHTML = '';
                             data.students.forEach(student => {
                                 const div = document.createElement('div');
-                                div.className = 'p-4 hover:bg-slate-800 cursor-pointer border-b border-slate-800/50 last:border-0 transition-colors group';
+                                div.className = 'p-3 hover:bg-slate-800 cursor-pointer border-b border-slate-800/50 last:border-0 transition-colors group flex items-center gap-3';
+                                const avatarHtml = student.profile_picture
+                                    ? `<img src="${student.profile_picture}" alt="" class="w-10 h-10 rounded-xl object-cover border border-slate-700 cursor-zoom-in" onclick="event.stopPropagation(); openLightbox('${student.profile_picture}')">`
+                                    : `<div class="w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center text-slate-500 font-black text-sm">${student.name.charAt(0)}</div>`;
                                 div.innerHTML = `
-                                    <div class="flex items-center justify-between">
-                                        <div class="flex flex-col">
-                                            <span class="text-sm font-bold text-slate-100 group-hover:text-cyan-400 transition-colors">${student.name}</span>
-                                            <span class="text-[10px] text-slate-500 font-bold uppercase tracking-widest">${student.group_code || 'بدون مجموعة'}</span>
+                                    <div class="flex items-center justify-between flex-1 min-w-0">
+                                        <div class="flex items-center gap-3 min-w-0">
+                                            ${avatarHtml}
+                                            <div class="flex flex-col min-w-0">
+                                                <span class="text-sm font-bold text-slate-100 group-hover:text-cyan-400 transition-colors truncate">${student.name}</span>
+                                                <span class="text-[10px] text-slate-500 font-bold uppercase tracking-widest">${student.group_code || 'بدون مجموعة'}</span>
+                                            </div>
                                         </div>
-                                        <span class="text-xs font-mono text-slate-400 bg-slate-950 px-2 py-1 rounded-lg border border-slate-800">${student.student_id}</span>
+                                        <span class="text-xs font-mono text-slate-400 bg-slate-950 px-2 py-1 rounded-lg border border-slate-800 shrink-0">${student.student_id}</span>
                                     </div>
                                 `;
                                 div.addEventListener('click', () => {
@@ -375,8 +465,11 @@ document.addEventListener('DOMContentLoaded', function() {
                                 sosSearchResults.innerHTML = '';
                                 data.students.forEach(s => {
                                     const div = document.createElement('div');
-                                    div.className = 'p-4 hover:bg-slate-800 cursor-pointer border-b border-slate-800/50 last:border-0 transition-colors group';
-                                    div.innerHTML = `<div class="flex items-center justify-between"><div class="flex flex-col"><span class="text-sm font-bold text-slate-100 group-hover:text-rose-400">${s.name}</span><span class="text-[10px] text-slate-500 font-bold uppercase">${s.group_code || 'بدون مجموعة'}</span></div><span class="text-xs font-mono text-slate-400 bg-slate-950 px-2 py-1 rounded-lg border border-slate-800">${s.student_id}</span></div>`;
+                                    div.className = 'p-3 hover:bg-slate-800 cursor-pointer border-b border-slate-800/50 last:border-0 transition-colors group flex items-center gap-3';
+                                    const avatarHtml = s.profile_picture
+                                        ? `<img src="${s.profile_picture}" alt="" class="w-10 h-10 rounded-xl object-cover border border-slate-700 cursor-zoom-in" onclick="event.stopPropagation(); openLightbox('${s.profile_picture}')">`
+                                        : `<div class="w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center text-slate-500 font-black text-sm">${s.name.charAt(0)}</div>`;
+                                    div.innerHTML = `<div class="flex items-center justify-between flex-1 min-w-0"><div class="flex items-center gap-3 min-w-0">${avatarHtml}<div class="flex flex-col min-w-0"><span class="text-sm font-bold text-slate-100 group-hover:text-rose-400 truncate">${s.name}</span><span class="text-[10px] text-slate-500 font-bold uppercase">${s.group_code || 'بدون مجموعة'}</span></div></div><span class="text-xs font-mono text-slate-400 bg-slate-950 px-2 py-1 rounded-lg border border-slate-800 shrink-0">${s.student_id}</span></div>`;
                                     div.addEventListener('click', () => {
                                         sosStudentSearch.value = s.name;
                                         sosStudentId.value = s.student_id;
@@ -415,10 +508,123 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
-    // 3. Global Click Listener for Dropdowns
+    // 3. Quick Student Lookup
+    const lookupInput = document.getElementById('lookup-input');
+    const lookupBtn = document.getElementById('lookup-btn');
+    const lookupResults = document.getElementById('lookup-results');
+    const lookupCard = document.getElementById('lookup-result-card');
+    let lookupDebounce;
+
+    function showLookupResult(s) {
+        document.getElementById('lookup-name').textContent = s.name;
+        document.getElementById('lookup-id').textContent = s.student_id;
+        document.getElementById('lookup-group').textContent = s.group_code + (s.group_name && s.group_name !== '—' ? ' - ' + s.group_name : '');
+        document.getElementById('lookup-workshop').textContent = s.current_workshop;
+        document.getElementById('lookup-points').textContent = s.points + ' نقطة';
+        const avatar = document.getElementById('lookup-avatar');
+        if (s.profile_picture) {
+            avatar.src = s.profile_picture;
+            avatar.style.display = 'block';
+        } else {
+            avatar.src = '';
+            avatar.style.display = 'none';
+        }
+        const statusEl = document.getElementById('lookup-status');
+        if (s.checked_in) {
+            statusEl.innerHTML = '<span class="text-emerald-400">دخل الفعالية ✅</span>';
+        } else if (s.is_registered) {
+            statusEl.innerHTML = '<span class="text-amber-400">مسجل ولم يدخل بعد</span>';
+        } else {
+            statusEl.innerHTML = '<span class="text-rose-400">غير مسجل</span>';
+        }
+        lookupCard.classList.remove('hidden');
+    }
+
+    function doLookup(query) {
+        if (!query) return;
+        fetch(`{% url 'attendance:student_lookup' %}?student_id=${encodeURIComponent(query)}`)
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    showLookupResult(data.student);
+                    lookupResults.classList.add('hidden');
+                } else {
+                    lookupCard.classList.add('hidden');
+                    lookupResults.innerHTML = '<div class="p-4 text-xs text-rose-400 text-center">' + (data.message || 'لا توجد نتائج') + '</div>';
+                    lookupResults.classList.remove('hidden');
+                }
+            })
+            .catch(() => lookupResults.classList.add('hidden'));
+    }
+
+    if (lookupInput) {
+        lookupInput.addEventListener('input', function() {
+            const query = this.value.trim();
+            if (query.length < 2) {
+                lookupResults.classList.add('hidden');
+                return;
+            }
+            clearTimeout(lookupDebounce);
+            lookupDebounce = setTimeout(() => {
+                // أولاً جرب البحث بالاسم
+                fetch(`{% url 'attendance:search_students' %}?q=${encodeURIComponent(query)}`)
+                    .then(r => r.json())
+                    .then(data => {
+                        if (data.success && data.students.length > 0) {
+                            lookupResults.innerHTML = '';
+                            data.students.forEach(s => {
+                                const div = document.createElement('div');
+                                div.className = 'p-3 hover:bg-slate-800 cursor-pointer border-b border-slate-800/50 last:border-0 transition-colors flex items-center gap-3';
+                                const avatarHtml = s.profile_picture
+                                    ? `<img src="${s.profile_picture}" alt="" class="w-10 h-10 rounded-xl object-cover border border-slate-700 cursor-zoom-in" onclick="event.stopPropagation(); openLightbox('${s.profile_picture}')">`
+                                    : `<div class="w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center text-slate-500 font-black text-sm">${s.name.charAt(0)}</div>`;
+                                div.innerHTML = `
+                                    <div class="flex items-center justify-between flex-1 min-w-0">
+                                        <div class="flex items-center gap-3 min-w-0">
+                                            ${avatarHtml}
+                                            <div class="flex flex-col min-w-0">
+                                                <span class="text-sm font-bold text-slate-100 truncate">${s.name}</span>
+                                                <span class="text-[10px] text-slate-500 font-bold uppercase">${s.group_code || 'بدون مجموعة'}</span>
+                                            </div>
+                                        </div>
+                                        <span class="text-xs font-mono text-slate-400 shrink-0">${s.student_id}</span>
+                                    </div>
+                                `;
+                                div.addEventListener('click', () => {
+                                    lookupInput.value = s.student_id;
+                                    doLookup(s.student_id);
+                                });
+                                lookupResults.appendChild(div);
+                            });
+                            lookupResults.classList.remove('hidden');
+                        } else {
+                            // لو ملقناش بالاسم، جرب بالرقم مباشرة
+                            doLookup(query);
+                        }
+                    });
+            }, 300);
+        });
+    }
+
+    if (lookupBtn) {
+        lookupBtn.addEventListener('click', () => {
+            doLookup(lookupInput.value.trim());
+        });
+    }
+
+    if (lookupInput) {
+        lookupInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') { e.preventDefault(); doLookup(this.value.trim()); }
+        });
+    }
+
+    // 4. Global Click Listener for Dropdowns
     document.addEventListener('click', function(e) {
         if (searchInput && resultsContainer && !searchInput.contains(e.target) && !resultsContainer.contains(e.target)) {
             resultsContainer.classList.add('hidden');
+        }
+        if (lookupInput && lookupResults && !lookupInput.contains(e.target) && !lookupResults.contains(e.target)) {
+            lookupResults.classList.add('hidden');
         }
         const sosStudentSearch = document.getElementById('sos_student_name_search');
         const sosSearchResults = document.getElementById('sos_search_results');

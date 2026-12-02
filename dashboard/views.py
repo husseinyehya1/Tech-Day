@@ -14,6 +14,8 @@ import ssl
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth import logout, authenticate, login as auth_login, update_session_auth_hash
+from django.contrib.auth.views import redirect_to_login
 from django.core.mail import EmailMultiAlternatives
 from django.core.management import call_command
 from django.core.paginator import Paginator
@@ -22,7 +24,7 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db import transaction
-from django.db.models import Count, Max, Q, Avg, F, OuterRef, Subquery
+from django.db.models import Count, Max, Q, Avg, F, OuterRef, Subquery, Exists
 from django.db.models.functions import Trim
 from django.http import HttpResponseForbidden, HttpResponse, Http404, FileResponse
 from django.http import JsonResponse
@@ -47,7 +49,7 @@ from .models import (
     StudentViolation, FailedEmail, SOSRequest, BroadcastMessage, 
     StudentSupportRequest, AppVersion
 )
-from techday.utils import send_email_async, get_styled_email_html
+from techday.utils import send_email_async, get_styled_email_html, send_registration_confirmation_email
 
 
 @login_required
@@ -123,6 +125,39 @@ def user_broadcast_poll(request):
 
 def require_admin(user):
     return user.is_authenticated and hasattr(user, 'is_admin') and user.is_admin()
+
+
+def _resolve_existing_email_user(email):
+    """
+    يرجع (user_قابل_لإعادة_الاستخدام, رسالة_خطأ) لو فيه حساب بنفس البريد.
+    حسابات الطلاب اليتيمة (اللي الطالب بتاعها اتحذف وفضل الحساب) بيتعاد استخدامها
+    بدل ما تمنع التسجيل. الخطأ بيظهر بس لو البريد فعلاً مربوط بطالب موجود أو بحساب غير طالب.
+    """
+    users = list(User.objects.filter(email__iexact=email))
+    if not users:
+        return None, ''
+    for u in users:
+        if u.is_staff or u.is_superuser or u.role != User.Roles.STUDENT:
+            return None, f'هذا البريد الإلكتروني مستخدم لحساب {u.get_role_display()} ({u.username})، استخدم بريد مختلف.'
+        profile = Student.objects.filter(user=u).first()
+        if profile:
+            return None, (
+                f'هذا البريد الإلكتروني مرتبط بالطالب {profile.name} (رقم {profile.student_id}). '
+                'استخدم "ربط بالطالب الموجود" بدل إنشاء حساب جديد.'
+            )
+    return users[0], ''
+
+
+def _reuse_orphan_student_user(user, student_id, email, password):
+    username = f'student_{student_id}'
+    if not User.objects.filter(username=username).exclude(pk=user.pk).exists():
+        user.username = username
+    user.role = User.Roles.STUDENT
+    user.email = email
+    user.is_active = True
+    user.set_password(password)
+    user.save()
+    return user
 
 
 @login_required
@@ -353,6 +388,22 @@ def admin_dashboard(request):
     
     pending_emails_count = FailedEmail.objects.count()
     today_notes_count = VolunteerNote.objects.filter(created_at__date=today).count()
+
+    # Additional stats for the dashboard
+    pending_registrations_count = StudentRegistration.objects.filter(
+        event=event,
+        status=StudentRegistration.Status.PENDING,
+        removed_at__isnull=True,
+    ).count()
+    supervisors_count = User.objects.filter(role=User.Roles.SUPERVISOR, is_active=True).count()
+    volunteers_count = User.objects.filter(role=User.Roles.VOLUNTEER, is_active=True).count()
+    today_violations_count = StudentViolation.objects.filter(created_at__date=today).count()
+    active_notifications_count = Notification.objects.filter(event=event, is_active=True).count()
+    vip_invites_count = VIPInvite.objects.count()
+    support_requests_count = StudentSupportRequest.objects.exclude(
+        status__in=[StudentSupportRequest.Status.SOLVED, StudentSupportRequest.Status.CLOSED]
+    ).count()
+    attendance_rate = round((total_present / total_students * 100), 1) if total_students else 0
     
     event_status = 'لم تبدأ بعد'
     if event.is_finished:
@@ -379,6 +430,14 @@ def admin_dashboard(request):
         'event': event,
         'pending_emails_count': pending_emails_count,
         'today_notes_count': today_notes_count,
+        'pending_registrations_count': pending_registrations_count,
+        'supervisors_count': supervisors_count,
+        'volunteers_count': volunteers_count,
+        'today_violations_count': today_violations_count,
+        'active_notifications_count': active_notifications_count,
+        'vip_invites_count': vip_invites_count,
+        'support_requests_count': support_requests_count,
+        'attendance_rate': attendance_rate,
     }
     return render(request, 'dashboard/admin_dashboard.html', context)
 
@@ -497,38 +556,56 @@ def admin_archive_event(request):
         messages.error(request, 'لا توجد فعالية نشطة حالياً لأرشفتها.')
         return redirect('dashboard:admin_event_settings')
     
+    if current_event.is_archived:
+        messages.error(request, 'هذه الفعالية مؤرشفة بالفعل.')
+        return redirect('dashboard:admin_archived_events_list')
+    
+    registered_students = Student.objects.filter(
+        registrations__event=current_event,
+        registrations__status=StudentRegistration.Status.APPROVED,
+        registrations__removed_at__isnull=True,
+    ).distinct()
+    
     if request.method == 'POST':
         with transaction.atomic():
-            # 1. Capture current student stats into StudentEventStats
-            students = Student.objects.all()
-            for student in students:
-                StudentEventStats.objects.update_or_create(
+            current_event = Event.objects.select_for_update().get(pk=current_event.pk)
+            
+            if current_event.is_archived:
+                messages.error(request, 'هذه الفعالية مؤرشفة بالفعل.')
+                return redirect('dashboard:admin_archived_events_list')
+            
+            students_list = list(registered_students)
+            
+            StudentEventStats.objects.filter(event=current_event).delete()
+            
+            stats_to_create = [
+                StudentEventStats(
                     student=student,
                     event=current_event,
-                    defaults={
-                        'points': student.points,
-                        'checked_in': student.checked_in,
-                        'checked_in_at': student.checked_in_at,
-                    },
+                    points=student.points,
+                    checked_in=student.checked_in,
+                    checked_in_at=student.checked_in_at,
                 )
-                # Reset student for next event
+                for student in students_list
+            ]
+            StudentEventStats.objects.bulk_create(stats_to_create)
+            
+            for student in students_list:
                 student.points = 0
                 student.checked_in = False
                 student.checked_in_at = None
-                student.save(update_fields=['points', 'checked_in', 'checked_in_at'])
+            Student.objects.bulk_update(students_list, ['points', 'checked_in', 'checked_in_at'])
             
-            # 2. Archive the event
             current_event.is_active = False
             current_event.is_archived = True
             current_event.is_finished = True
-            current_event.save()
+            current_event.save(update_fields=['is_active', 'is_archived', 'is_finished'])
             
-            # 3. Create a new empty event
-            # Logic for execution number: same location, same year -> increment
-            next_exec = Event.objects.filter(
+            max_exec = Event.objects.filter(
                 location_name=current_event.location_name,
-                year=current_event.year
-            ).count() + 1
+                year=current_event.year,
+            ).aggregate(max_exec=Max('execution_number'))['max_exec'] or 0
+            next_exec = max_exec + 1
             
             Event.objects.create(
                 name=current_event.name,
@@ -540,17 +617,27 @@ def admin_archive_event(request):
                 whatsapp_group_link=current_event.whatsapp_group_link,
                 event_instructions=current_event.event_instructions,
                 max_students=current_event.max_students,
-                is_active=True
+                is_active=True,
             )
             
             AdminLog.objects.create(
-                action=f'تم أرشفة الفعالية {current_event} وبدء فعالية جديدة رقم {next_exec}'
+                action=f'تم أرشفة الفعالية {current_event} وبدء فعالية جديدة رقم {next_exec}',
+                event=current_event,
             )
             
-            messages.success(request, f'تم أرشفة الفعالية بنجاح برابط: {current_event.slug}. النظام الآن جاهز للفعالية الجديدة.')
+            messages.success(request, f'تم أرشفة {len(students_list)} طالب بنجاح. الفعالية الجديدة رقم {next_exec} جاهزة.')
             return redirect('dashboard:admin_archived_events_list')
-            
-    return render(request, 'dashboard/admin_archive_confirm.html', {'event': current_event})
+    
+    total_registered = registered_students.count()
+    total_checked_in = registered_students.filter(checked_in=True).count()
+    total_points = registered_students.aggregate(total=Max('points'))['total'] or 0
+    
+    return render(request, 'dashboard/admin_archive_confirm.html', {
+        'event': current_event,
+        'total_registered': total_registered,
+        'total_checked_in': total_checked_in,
+        'total_points': total_points,
+    })
 
 
 @login_required
@@ -807,6 +894,46 @@ def admin_toggle_maintenance(request):
     })
 
 
+@login_required
+def admin_toggle_education_admin_lock(request):
+    if not require_admin(request.user):
+        return JsonResponse({'success': False}, status=403)
+
+    event = Event.get_current()
+    event.is_education_admin_locked = not event.is_education_admin_locked
+    event.save(update_fields=['is_education_admin_locked'])
+
+    status = 'مقفل' if event.is_education_admin_locked else 'مفتوح'
+    AdminLog.objects.create(action=f'تم تغيير حالة قفل الإدارة التعليمية إلى: {status}')
+
+    return JsonResponse({
+        'success': True,
+        'is_locked': event.is_education_admin_locked,
+        'message': f'تم {status} التسجيل حسب الإدارة التعليمية بنجاح.'
+    })
+
+
+@login_required
+def admin_toggle_event_finished(request):
+    if not require_admin(request.user):
+        return JsonResponse({'success': False}, status=403)
+
+    event = Event.get_current()
+    event.is_finished = not event.is_finished
+    if event.is_finished:
+        Workshop.objects.filter(event=event).exclude(status='finished').update(status='finished')
+    event.save(update_fields=['is_finished'])
+
+    status = 'منتهية' if event.is_finished else 'جارية'
+    AdminLog.objects.create(action=f'تم تغيير حالة الفعالية إلى: {status}')
+
+    return JsonResponse({
+        'success': True,
+        'is_finished': event.is_finished,
+        'message': f'تم تعيين حالة الفعالية إلى: {status}.'
+    })
+
+
 def maintenance_page(request):
     event = Event.get_current()
     if not event.is_maintenance_mode:
@@ -822,24 +949,71 @@ def admin_students_list(request):
         return HttpResponseForbidden()
     
     event = Event.get_current()
-    students_qs = Student.objects.select_related('group').all()
-    q = request.GET.get('q') or ''
-    group_id = request.GET.get('group') or ''
+    students_qs = Student.objects.select_related('group', 'user').all()
+
+    non_student_emails = User.objects.filter(
+        role__in=[User.Roles.ADMIN, User.Roles.SUPERVISOR, User.Roles.VOLUNTEER],
+    ).exclude(email='').values_list('email', flat=True)
+
+    students_qs = students_qs.exclude(
+        user__role__in=[User.Roles.ADMIN, User.Roles.SUPERVISOR, User.Roles.VOLUNTEER],
+    ).exclude(
+        email__in=non_student_emails,
+    )
+
+    q = (request.GET.get('q') or '').strip()
+    group_id = (request.GET.get('group') or '').strip()
+
     if q:
-        students_qs = students_qs.filter(Q(name__icontains=q) | Q(student_id__icontains=q))
+        students_qs = students_qs.filter(
+            Q(name__icontains=q)
+            | Q(student_id__icontains=q)
+            | Q(national_id__icontains=q)
+            | Q(school__icontains=q)
+            | Q(email__icontains=q)
+            | Q(phone_number__icontains=q)
+            | Q(education_admin__icontains=q)
+            | Q(grade__icontains=q)
+            | Q(group__name__icontains=q)
+            | Q(group__code__icontains=q)
+        ).distinct()
+
     if group_id:
         students_qs = students_qs.filter(group_id=group_id)
-    students = list(students_qs)
-    for student in students:
-        student.current_status = 'present' if student.checked_in else None
-    
-    # Show only groups for the current event in the filter dropdown
+
+    # Efficient annotation: is the student registered for the current event?
+    if event:
+        reg_subq = StudentRegistration.objects.filter(
+            student=OuterRef('pk'),
+            event=event,
+            status=StudentRegistration.Status.APPROVED,
+            removed_at__isnull=True,
+        )
+        students_qs = students_qs.annotate(
+            is_registered_for_event=Exists(reg_subq),
+        )
+
+    students_qs = students_qs.order_by('name')
+
+    paginator = Paginator(students_qs, 20)
+    page_number = request.GET.get('page') or 1
+    page_obj = paginator.get_page(page_number)
+
     groups = Group.objects.filter(event=event) if event else Group.objects.all()
-    return render(request, 'dashboard/admin_students_list.html', {
-        'students': students, 
+
+    context = {
+        'students': page_obj,
+        'page_obj': page_obj,
         'groups': groups,
-        'current_event': event
-    })
+        'current_event': event,
+        'q': q,
+        'group_id': group_id,
+    }
+
+    if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+        return render(request, 'dashboard/partials/admin_students_table.html', context)
+
+    return render(request, 'dashboard/admin_students_list.html', context)
 
 
 @login_required
@@ -855,6 +1029,7 @@ def admin_smart_search(request):
         results = Student.objects.filter(
             Q(name__icontains=query) |
             Q(student_id__icontains=query) |
+            Q(national_id__icontains=query) |
             Q(phone_number__icontains=query) |
             Q(email__icontains=query) |
             Q(school__icontains=query) |
@@ -863,6 +1038,14 @@ def admin_smart_search(request):
             Q(group__name__icontains=query) |
             Q(group__code__icontains=query)
         ).select_related('group').distinct().order_by('name')
+        non_student_emails = User.objects.filter(
+            role__in=[User.Roles.ADMIN, User.Roles.SUPERVISOR, User.Roles.VOLUNTEER],
+        ).exclude(email='').values_list('email', flat=True)
+        results = results.exclude(
+            user__role__in=[User.Roles.ADMIN, User.Roles.SUPERVISOR, User.Roles.VOLUNTEER],
+        ).exclude(
+            email__in=non_student_emails,
+        )
         
     return render(request, 'dashboard/admin_smart_search.html', {
         'query': query,
@@ -881,37 +1064,62 @@ def admin_current_event_students(request):
         messages.warning(request, 'لا توجد فعالية نشطة حالياً.')
         return redirect('dashboard:admin_dashboard')
 
-    # Get students who have an APPROVED registration for the current event
     students_qs = Student.objects.filter(
         registrations__event=event,
         registrations__status=StudentRegistration.Status.APPROVED,
         registrations__removed_at__isnull=True,
     ).select_related('group').distinct()
 
-    q = request.GET.get('q') or ''
-    group_id = request.GET.get('group') or ''
+    students_qs = students_qs.exclude(
+        user__role__in=[User.Roles.ADMIN, User.Roles.SUPERVISOR, User.Roles.VOLUNTEER],
+    ).exclude(
+        email__in=User.objects.filter(
+            role__in=[User.Roles.ADMIN, User.Roles.SUPERVISOR, User.Roles.VOLUNTEER],
+        ).exclude(email='').values_list('email', flat=True),
+    )
+
+    q = (request.GET.get('q') or '').strip()
+    group_id = (request.GET.get('group') or '').strip()
+
     if q:
-        students_qs = students_qs.filter(Q(name__icontains=q) | Q(student_id__icontains=q))
+        students_qs = students_qs.filter(
+            Q(name__icontains=q)
+            | Q(student_id__icontains=q)
+            | Q(national_id__icontains=q)
+            | Q(school__icontains=q)
+            | Q(email__icontains=q)
+            | Q(phone_number__icontains=q)
+            | Q(education_admin__icontains=q)
+            | Q(grade__icontains=q)
+            | Q(group__name__icontains=q)
+            | Q(group__code__icontains=q)
+        ).distinct()
+
     if group_id:
         students_qs = students_qs.filter(group_id=group_id)
-    
-    # We want to know if they checked in for THIS event
-    from students.models import StudentEventStats
-    stats_map = {
-        s.student_id: s.checked_in 
-        for s in StudentEventStats.objects.filter(event=event)
-    }
 
-    students = list(students_qs)
-    for student in students:
-        # Use StudentEventStats if exists, fallback to student.checked_in (legacy)
-        student.is_checked_in_this_event = stats_map.get(student.id, student.checked_in)
-        
+    # Efficient annotation: checked-in for THIS event
+    stats_subq = StudentEventStats.objects.filter(
+        student=OuterRef('pk'),
+        event=event,
+        checked_in=True,
+    )
+    students_qs = students_qs.annotate(
+        is_checked_in_this_event=Exists(stats_subq),
+    ).order_by('name')
+
+    paginator = Paginator(students_qs, 20)
+    page_number = request.GET.get('page') or 1
+    page_obj = paginator.get_page(page_number)
+
     groups = Group.objects.filter(event=event)
     return render(request, 'dashboard/admin_current_event_students.html', {
-        'students': students, 
+        'students': page_obj,
+        'page_obj': page_obj,
         'groups': groups,
-        'event': event
+        'event': event,
+        'q': q,
+        'group_id': group_id,
     })
 
 
@@ -941,16 +1149,22 @@ def admin_student_create(request):
             )
         user = None
         password_plain = None
+        orphan_user = None
         if email:
-            existing_user_with_email = User.objects.filter(email__iexact=email).exists()
-            if existing_user_with_email:
-                messages.error(request, 'هذا البريد الإلكتروني مستخدم بالفعل لحساب آخر، يرجى إدخال بريد مختلف.')
+            orphan_user, email_error = _resolve_existing_email_user(email)
+            if email_error:
+                messages.error(request, email_error)
                 return render(
                     request,
                     'dashboard/admin_student_form.html',
                     {'groups': groups},
                 )
-        if student_id:
+        if student_id and orphan_user:
+            from django.utils.crypto import get_random_string
+
+            password_plain = get_random_string(10)
+            user = _reuse_orphan_student_user(orphan_user, student_id, email, password_plain)
+        elif student_id:
             username = f'student_{student_id}'
             user, created = User.objects.get_or_create(
                 username=username,
@@ -1415,6 +1629,8 @@ def admin_registrations_list(request):
             | Q(email__icontains=q)
             | Q(phone_number__icontains=q)
             | Q(school__icontains=q)
+            | Q(national_id__icontains=q)
+            | Q(student__student_id__icontains=q)
         )
     if status in {StudentRegistration.Status.PENDING, StudentRegistration.Status.APPROVED, StudentRegistration.Status.REJECTED}:
         registrations = registrations.filter(status=status)
@@ -1451,6 +1667,11 @@ def admin_current_event_registrations(request):
     registrations = registrations.order_by('-created_at')
     paginator = Paginator(registrations, 50)
     page_obj = paginator.get_page(request.GET.get('page') or 1)
+    for reg in page_obj:
+        reg.is_duplicate = False
+        if reg.status == StudentRegistration.Status.PENDING:
+            student_matches, reg_matches = _find_registration_matches(reg)
+            reg.is_duplicate = bool(student_matches or reg_matches)
     return render(
         request,
         'dashboard/admin_current_event_registrations.html',
@@ -1463,6 +1684,251 @@ def admin_current_event_registrations(request):
         },
     )
 
+
+def _find_registration_matches(registration):
+    """يرجع (طلاب_مطابقين, طلبات_مطابقة) لنفس البريد أو الموبايل أو الاسم+المدرسة."""
+    email = (registration.email or '').strip()
+    phone = (registration.phone_number or '').strip()
+    name_ar = (registration.full_name_ar or '').strip()
+    school = (registration.school or '').strip()
+    student_q = (Q(name__iexact=name_ar) & Q(school__iexact=school))
+    reg_q = (Q(full_name_ar__iexact=name_ar) & Q(school__iexact=school))
+    if email:
+        student_q |= Q(email__iexact=email)
+        reg_q |= Q(email__iexact=email)
+    if phone:
+        student_q |= Q(phone_number=phone)
+        reg_q |= Q(phone_number=phone)
+    possible_student_matches = list(
+        Student.objects.filter(student_q).distinct().order_by('name')[:10]
+    )
+    possible_registration_matches = list(
+        StudentRegistration.objects.filter(event=registration.event)
+        .filter(reg_q)
+        .exclude(pk=registration.pk)
+        .order_by('-created_at')[:10]
+    )
+    return possible_student_matches, possible_registration_matches
+
+
+def _create_student_from_registration(registration, group=None):
+    """ينشئ طالب جديد + حساب دخول من طلب التسجيل. يرجع (student, user, password_plain, error)."""
+    from django.utils.crypto import get_random_string
+
+    student_id = None
+    for _ in range(10):
+        candidate = get_random_string(6, allowed_chars='0123456789')
+        if not Student.objects.filter(student_id=candidate).exists():
+            student_id = candidate
+            break
+    if not student_id:
+        return None, None, None, 'تعذّر توليد رقم فريد للطالب. حاول مرة أخرى.'
+    email = registration.email or ''
+    user = None
+    password_plain = None
+    if email:
+        username = f'student_{student_id}'
+        orphan_user, email_error = _resolve_existing_email_user(email)
+        if email_error:
+            return None, None, None, email_error
+        password_plain = get_random_string(10)
+        if orphan_user:
+            user = _reuse_orphan_student_user(orphan_user, student_id, email, password_plain)
+        else:
+            user, created = User.objects.get_or_create(
+                username=username,
+                defaults={'role': User.Roles.STUDENT, 'email': email},
+            )
+            user.set_password(password_plain)
+            user.email = email
+            user.save()
+    student = Student.objects.create(
+        name=registration.full_name_ar,
+        student_id=student_id,
+        group=group,
+        school=registration.school,
+        education_admin=registration.education_admin,
+        grade=registration.grade,
+        email=registration.email,
+        phone_number=registration.phone_number,
+        user=user,
+    )
+    return student, user, password_plain, ''
+
+
+def _finalize_registration_approval(registration, student, approved_by):
+    # نسخ الصورة الشخصية من التسجيل إلى حساب الطالب
+    if registration.profile_picture and not student.profile_picture:
+        student.profile_picture = registration.profile_picture
+        student.save(update_fields=['profile_picture'])
+    # نسخ بيانات الرقم القومي إلى حساب الطالب
+    updates = {}
+    if not student.national_id and registration.national_id:
+        updates['national_id'] = registration.national_id
+    if not student.birth_date and registration.birth_date:
+        updates['birth_date'] = registration.birth_date
+    if not student.age and registration.age:
+        updates['age'] = registration.age
+    if not student.birth_governorate and registration.birth_governorate:
+        updates['birth_governorate'] = registration.birth_governorate
+    if not student.gender and registration.gender:
+        updates['gender'] = registration.gender
+    if updates:
+        Student.objects.filter(pk=student.pk).update(**updates)
+    registration.status = StudentRegistration.Status.APPROVED
+    registration.student = student
+    registration.approved_by = approved_by
+    registration.approved_at = timezone.localtime()
+    registration.save()
+    StudentEventStats.objects.get_or_create(student=student, event=registration.event)
+    AdminLog.objects.create(
+        action=f'تمت الموافقة على طلب تسجيل الطالب {registration.full_name_ar}',
+    )
+
+
+def _send_new_student_credentials_email(student, user, password_plain, email):
+    event = Event.get_current()
+    whatsapp_block_text = ""
+    whatsapp_block_html = ""
+    if event.whatsapp_group_link:
+        whatsapp_block_text = f"رابط مجموعة الواتساب للفعالية:\n{event.whatsapp_group_link}\n\n"
+        whatsapp_block_html = f"""
+          <tr>
+            <td style="padding:12px 0 0 0;">
+              <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-radius:16px;background-color:#020617;border:1px solid #25d366;">
+                <tr>
+                  <td style="padding:14px 16px;text-align:center;">
+                    <p style="margin:0 0 10px;font-size:13px;color:#e5e7eb;font-weight:600;">
+                      💬 مجموعة الواتساب الرسمية
+                    </p>
+                    <a href="{event.whatsapp_group_link}"
+                       style="display:inline-block;padding:10px 18px;border-radius:999px;background-color:#25d366;color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;">
+                      الانضمام لمجموعة الواتساب
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        """
+
+    name = student.name
+    username = user.username
+    subject = 'تم قبول طلب تسجيلك في فعالية Tech Day – EduTech Egypt'
+    text_body = (
+        f'مرحبًا {name},\n\n'
+        f'تم قبول طلب تسجيلك للمشاركة في فعالية Tech Day – الفريق التقني بالقليوبية.\n\n'
+        f'تم إنشاء حساب لك على نظام متابعة الفعالية، ويمكنك استخدام البيانات التالية لتسجيل الدخول:\n\n'
+        f'اسم المستخدم: {username}\n'
+        f'كلمة المرور: {password_plain}\n\n'
+        f'رابط تسجيل الدخول: https://td.edutech-egy.com/%D8%AD%D8%B3%D8%A7%D8%A8/%D8%AA%D8%B3%D8%AC%D9%8A%D9%84-%D8%AF%D8%AE%D9%88%D9%84/\n\n'
+        f'{whatsapp_block_text}'
+        f'يمكنك أيضًا استخدام رمز الـ QR المرفق في هذه الرسالة لتسجيل حضورك.\n\n'
+        f'ننصحك بتغيير كلمة المرور بعد أول تسجيل دخول للحفاظ على خصوصية حسابك.\n\n'
+        f'في حال واجهت أي مشكلة في تسجيل الدخول يمكنك التواصل مع فريق الدعم.\n\n'
+        f'تحياتنا،\n'
+        f'EduTech Egypt System'
+    )
+    content_blocks = f"""
+        <div class="td-email-box" style="padding:20px;border-radius:20px;background-color:#0f172a;border:1px solid #1e293b;margin-bottom:20px;">
+          <p class="td-email-text-main" style="margin:0 0 15px;font-size:14px;color:#e5e7eb;font-weight:700;">🔐 بيانات الدخول إلى حسابك</p>
+          <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
+            <tr>
+              <td style="padding:8px 0;font-size:13px;color:#94a3b8;width:120px;">اسم المستخدم</td>
+              <td style="padding:8px 0;font-size:14px;font-family:monospace;color:#22d3ee;font-weight:700;">{username}</td>
+            </tr>
+            <tr>
+              <td style="padding:8px 0;font-size:13px;color:#94a3b8;">كلمة المرور</td>
+              <td style="padding:8px 0;font-size:14px;font-family:monospace;color:#f97316;font-weight:700;">{password_plain}</td>
+            </tr>
+          </table>
+        </div>
+        {whatsapp_block_html}
+        <div class="td-email-box" style="padding:20px;border-radius:20px;background-color:#0f172a;border:1px solid #1e293b;text-align:center;">
+          <p class="td-email-text-main" style="margin:0 0 12px;font-size:14px;color:#e5e7eb;font-weight:700;">🎫 رمز الـ QR الخاص بحضورك</p>
+          <img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data={student.student_id}" alt="QR Code" style="display:block;margin:0 auto;border-radius:12px;border:4px solid #ffffff;box-shadow:0 4px 15px rgba(0,0,0,0.3);">
+          <p class="td-email-text-muted" style="margin:12px 0 0;font-size:12px;color:#94a3b8;">برجاء إظهار هذا الكود عند بوابة الحضور لتسجيل دخولك.</p>
+        </div>
+    """
+    footer_extra = f"""
+        <a href="https://td.edutech-egy.com/%D8%AD%D8%B3%D8%A7%D8%A8/%D8%AA%D8%B3%D8%AC%D9%8A%D9%84-%D8%AF%D8%AE%D9%88%D9%84/" 
+           style="display:inline-block;padding:14px 32px;border-radius:999px;background:linear-gradient(135deg,#06b6d4,#6366f1);color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;box-shadow:0 10px 25px rgba(99,102,241,0.4);">
+          🚀 دخول المنصة الآن
+        </a>
+    """
+    
+    html_body = get_styled_email_html(
+        subject=subject,
+        preview_text="تم قبول طلب تسجيلك في فعالية Tech Day + بيانات الدخول",
+        title=f"🎉 مرحبًا {name}",
+        main_text="تم قبول طلب تسجيلك للمشاركة في فعالية <b>Tech Day</b> بالقليوبية.",
+        content_blocks_html=content_blocks,
+        footer_extra_html=footer_extra
+    )
+    
+    message = EmailMultiAlternatives(
+        subject,
+        text_body,
+        settings.DEFAULT_FROM_EMAIL,
+        [email],
+    )
+    message.attach_alternative(html_body, 'text/html')
+    send_email_async(message, 'إرسال بيانات دخول لطالب تمت الموافقة على تسجيله')
+
+
+@login_required
+def admin_bulk_approve_registrations(request):
+    """قبول كل الطلبات المعلّقة في الفعالية الحالية ما عدا اللي ليها تطابق (متكررة)."""
+    if not require_admin(request.user):
+        return HttpResponseForbidden()
+    if request.method != 'POST':
+        return redirect('dashboard:admin_current_event_registrations')
+    event = Event.get_current()
+    pending = list(
+        StudentRegistration.objects.filter(event=event, status=StudentRegistration.Status.PENDING)
+        .order_by('created_at')
+    )
+    # نحدد المتكررين الأول قبل ما نقبل أي حاجة، عشان القبول نفسه ميأثرش على الفحص
+    to_approve = []
+    skipped = 0
+    for reg in pending:
+        student_matches, reg_matches = _find_registration_matches(reg)
+        if student_matches or reg_matches:
+            skipped += 1
+        else:
+            to_approve.append(reg)
+
+    approved = 0
+    failed = []
+    for reg in to_approve:
+        try:
+            with transaction.atomic():
+                student, user, password_plain, error = _create_student_from_registration(reg)
+                if error:
+                    failed.append(f'{reg.full_name_ar}: {error}')
+                    continue
+                _finalize_registration_approval(reg, student, request.user)
+            approved += 1
+            email = (reg.email or '').strip()
+            if password_plain and email and user:
+                _send_new_student_credentials_email(student, user, password_plain, email)
+        except Exception as e:
+            failed.append(f'{reg.full_name_ar}: {e}')
+
+    AdminLog.objects.create(
+        action=f'قبول جماعي لطلبات التسجيل: {approved} مقبول، {skipped} متكرر تم تخطيه، {len(failed)} فشل',
+    )
+    if approved:
+        messages.success(request, f'تم قبول {approved} طلب وإرسال بيانات الدخول للطلاب.')
+    else:
+        messages.info(request, 'لا توجد طلبات جديدة غير متكررة للقبول.')
+    if skipped:
+        messages.warning(request, f'تم تخطي {skipped} طلب متكرر، راجعهم يدويًا.')
+    for f in failed[:10]:
+        messages.error(request, f'تعذّر قبول {f}')
+    return redirect(reverse('dashboard:admin_current_event_registrations') + '?status=pending')
+
+
 @login_required
 def admin_registration_detail(request, pk):
     if not require_admin(request.user):
@@ -1473,31 +1939,7 @@ def admin_registration_detail(request, pk):
     possible_student_matches = []
     possible_registration_matches = []
     if registration.status == StudentRegistration.Status.PENDING:
-        email = (registration.email or '').strip()
-        phone = (registration.phone_number or '').strip()
-        name_ar = (registration.full_name_ar or '').strip()
-        school = (registration.school or '').strip()
-        possible_student_matches = list(
-            Student.objects.filter(
-                Q(email__iexact=email)
-                | Q(phone_number=phone)
-                | (Q(name__iexact=name_ar) & Q(school__iexact=school))
-            )
-            .distinct()
-            .order_by('name')[:10]
-        )
-        possible_registration_matches = list(
-            StudentRegistration.objects.filter(
-                event=registration.event,
-            )
-            .filter(
-                Q(email__iexact=email)
-                | Q(phone_number=phone)
-                | (Q(full_name_ar__iexact=name_ar) & Q(school__iexact=school))
-            )
-            .exclude(pk=registration.pk)
-            .order_by('-created_at')[:10]
-        )
+        possible_student_matches, possible_registration_matches = _find_registration_matches(registration)
     if request.method == 'POST':
         action = request.POST.get('action') or ''
         if action == 'approve' and registration.status == StudentRegistration.Status.PENDING:
@@ -1552,57 +1994,12 @@ def admin_registration_detail(request, pk):
                     student.group = group
                     student.save(update_fields=['group'])
             else:
-                from django.utils.crypto import get_random_string
-
-                student_id = None
-                for _ in range(10):
-                    candidate = get_random_string(6, allowed_chars='0123456789')
-                    if not Student.objects.filter(student_id=candidate).exists():
-                        student_id = candidate
-                        break
-                if not student_id:
-                    messages.error(request, 'تعذّر توليد رقم فريد للطالب. حاول مرة أخرى.')
+                student, user, password_plain, create_error = _create_student_from_registration(registration, group)
+                if create_error:
+                    messages.error(request, create_error)
                     return redirect('dashboard:admin_registration_detail', pk=registration.pk)
-                email = registration.email or ''
-                user = None
-                if email:
-                    username = f'student_{student_id}'
-                    if User.objects.filter(email__iexact=email).exists():
-                        messages.error(
-                            request,
-                            'هذا البريد الإلكتروني مرتبط بالفعل بحساب آخر، لا يمكن إنشاء حساب جديد بنفس البريد.',
-                        )
-                        return redirect('dashboard:admin_registration_detail', pk=registration.pk)
-                    user, created = User.objects.get_or_create(
-                        username=username,
-                        defaults={'role': User.Roles.STUDENT, 'email': email},
-                    )
-                    from django.utils.crypto import get_random_string as get_random_password
-
-                    password_plain = get_random_password(10)
-                    user.set_password(password_plain)
-                    user.email = email
-                    user.save()
-                student = Student.objects.create(
-                    name=registration.full_name_ar,
-                    student_id=student_id,
-                    group=group,
-                    school=registration.school,
-                    education_admin=registration.education_admin,
-                    grade=registration.grade,
-                    email=registration.email,
-                    phone_number=registration.phone_number,
-                    user=user,
-                )
-            registration.status = StudentRegistration.Status.APPROVED
-            registration.student = student
-            registration.approved_by = request.user
-            registration.approved_at = timezone.localtime()
-            registration.save()
-            StudentEventStats.objects.get_or_create(student=student, event=registration.event)
-            AdminLog.objects.create(
-                action=f'تمت الموافقة على طلب تسجيل الطالب {registration.full_name_ar}',
-            )
+                student_id = student.student_id
+            _finalize_registration_approval(registration, student, request.user)
             email = (registration.email or '').strip()
             if link_student_id and email:
                 if not (student.email or '').strip():
@@ -1639,93 +2036,7 @@ def admin_registration_detail(request, pk):
                     return redirect('dashboard:admin_current_event_registrations')
                 return redirect('dashboard:admin_registrations_list')
             if password_plain and email:
-                event = Event.get_current()
-                whatsapp_block_text = ""
-                whatsapp_block_html = ""
-                if event.whatsapp_group_link:
-                    whatsapp_block_text = f"رابط مجموعة الواتساب للفعالية:\n{event.whatsapp_group_link}\n\n"
-                    whatsapp_block_html = f"""
-                      <tr>
-                        <td style="padding:12px 0 0 0;">
-                          <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-radius:16px;background-color:#020617;border:1px solid #25d366;">
-                            <tr>
-                              <td style="padding:14px 16px;text-align:center;">
-                                <p style="margin:0 0 10px;font-size:13px;color:#e5e7eb;font-weight:600;">
-                                  💬 مجموعة الواتساب الرسمية
-                                </p>
-                                <a href="{event.whatsapp_group_link}"
-                                   style="display:inline-block;padding:10px 18px;border-radius:999px;background-color:#25d366;color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;">
-                                  الانضمام لمجموعة الواتساب
-                                </a>
-                              </td>
-                            </tr>
-                          </table>
-                        </td>
-                      </tr>
-                    """
-
-                name = student.name
-                username = user.username
-                subject = 'تم قبول طلب تسجيلك في فعالية Tech Day – EduTech Egypt'
-                text_body = (
-                    f'مرحبًا {name},\n\n'
-                    f'تم قبول طلب تسجيلك للمشاركة في فعالية Tech Day – الفريق التقني بالقليوبية.\n\n'
-                    f'تم إنشاء حساب لك على نظام متابعة الفعالية، ويمكنك استخدام البيانات التالية لتسجيل الدخول:\n\n'
-                    f'اسم المستخدم: {username}\n'
-                    f'كلمة المرور: {password_plain}\n\n'
-                    f'رابط تسجيل الدخول: https://td.edutech-egy.com/%D8%AD%D8%B3%D8%A7%D8%A8/%D8%AA%D8%B3%D8%AC%D9%8A%D9%84-%D8%AF%D8%AE%D9%88%D9%84/\n\n'
-                    f'{whatsapp_block_text}'
-                    f'يمكنك أيضًا استخدام رمز الـ QR المرفق في هذه الرسالة لتسجيل حضورك.\n\n'
-                    f'ننصحك بتغيير كلمة المرور بعد أول تسجيل دخول للحفاظ على خصوصية حسابك.\n\n'
-                    f'في حال واجهت أي مشكلة في تسجيل الدخول يمكنك التواصل مع فريق الدعم.\n\n'
-                    f'تحياتنا،\n'
-                    f'EduTech Egypt System'
-                )
-                content_blocks = f"""
-                    <div class="td-email-box" style="padding:20px;border-radius:20px;background-color:#0f172a;border:1px solid #1e293b;margin-bottom:20px;">
-                      <p class="td-email-text-main" style="margin:0 0 15px;font-size:14px;color:#e5e7eb;font-weight:700;">🔐 بيانات الدخول إلى حسابك</p>
-                      <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
-                        <tr>
-                          <td style="padding:8px 0;font-size:13px;color:#94a3b8;width:120px;">اسم المستخدم</td>
-                          <td style="padding:8px 0;font-size:14px;font-family:monospace;color:#22d3ee;font-weight:700;">{username}</td>
-                        </tr>
-                        <tr>
-                          <td style="padding:8px 0;font-size:13px;color:#94a3b8;">كلمة المرور</td>
-                          <td style="padding:8px 0;font-size:14px;font-family:monospace;color:#f97316;font-weight:700;">{password_plain}</td>
-                        </tr>
-                      </table>
-                    </div>
-                    {whatsapp_block_html}
-                    <div class="td-email-box" style="padding:20px;border-radius:20px;background-color:#0f172a;border:1px solid #1e293b;text-align:center;">
-                      <p class="td-email-text-main" style="margin:0 0 12px;font-size:14px;color:#e5e7eb;font-weight:700;">🎫 رمز الـ QR الخاص بحضورك</p>
-                      <img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data={student_id}" alt="QR Code" style="display:block;margin:0 auto;border-radius:12px;border:4px solid #ffffff;box-shadow:0 4px 15px rgba(0,0,0,0.3);">
-                      <p class="td-email-text-muted" style="margin:12px 0 0;font-size:12px;color:#94a3b8;">برجاء إظهار هذا الكود عند بوابة الحضور لتسجيل دخولك.</p>
-                    </div>
-                """
-                footer_extra = f"""
-                    <a href="https://td.edutech-egy.com/%D8%AD%D8%B3%D8%A7%D8%A8/%D8%AA%D8%B3%D8%AC%D9%8A%D9%84-%D8%AF%D8%AE%D9%88%D9%84/" 
-                       style="display:inline-block;padding:14px 32px;border-radius:999px;background:linear-gradient(135deg,#06b6d4,#6366f1);color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;box-shadow:0 10px 25px rgba(99,102,241,0.4);">
-                      🚀 دخول المنصة الآن
-                    </a>
-                """
-                
-                html_body = get_styled_email_html(
-                    subject=subject,
-                    preview_text="تم قبول طلب تسجيلك في فعالية Tech Day + بيانات الدخول",
-                    title=f"🎉 مرحبًا {name}",
-                    main_text="تم قبول طلب تسجيلك للمشاركة في فعالية <b>Tech Day</b> بالقليوبية.",
-                    content_blocks_html=content_blocks,
-                    footer_extra_html=footer_extra
-                )
-                
-                message = EmailMultiAlternatives(
-                    subject,
-                    text_body,
-                    settings.DEFAULT_FROM_EMAIL,
-                    [email],
-                )
-                message.attach_alternative(html_body, 'text/html')
-                send_email_async(message, 'إرسال بيانات دخول لطالب تمت الموافقة على تسجيله')
+                _send_new_student_credentials_email(student, user, password_plain, email)
                 messages.success(
                     request,
                     'تمت الموافقة على طلب التسجيل، سيتم إرسال بيانات الدخول إلى بريد الطالب الإلكتروني.',
@@ -1903,14 +2214,104 @@ def admin_groups(request):
     if show_all:
         groups = Group.objects.all().order_by('-event__created_at', 'code')
     else:
-        # عرض مجموعات الفعالية الحالية فقط افتراضياً
         groups = Group.objects.filter(event=event).order_by('code')
-        
+
+    groups = groups.select_related('event')
+    total_students = sum(g.student_count for g in groups)
+    total_capacity = sum(g.max_students for g in groups)
+    total_points = sum(g.points for g in groups)
+
     return render(request, 'dashboard/admin_groups.html', {
         'groups': groups, 
         'event': event,
-        'show_all': show_all
+        'show_all': show_all,
+        'stats': {
+            'groups_count': groups.count(),
+            'total_students': total_students,
+            'total_capacity': total_capacity,
+            'total_points': total_points,
+            'occupancy': round((total_students / total_capacity * 100), 1) if total_capacity else 0,
+        }
     })
+
+
+@login_required
+def admin_group_api(request, pk=None):
+    if not require_admin(request.user):
+        return JsonResponse({'error': 'غير مسموح'}, status=403)
+
+    event = Event.get_current()
+
+    if request.method == 'GET' and pk:
+        group = get_object_or_404(Group, pk=pk)
+        return JsonResponse({
+            'id': group.pk,
+            'name': group.name,
+            'code': group.code,
+            'color': group.color,
+            'level': group.level,
+            'max_students': group.max_students,
+            'points': group.points,
+        })
+
+    if request.method == 'POST':
+        try:
+            data = json.loads(request.body)
+            name = (data.get('name') or '').strip()
+            code = (data.get('code') or '').strip().upper()
+            color = (data.get('color') or '').strip() or '#6366f1'
+            level = data.get('level') or Group.Level.PRIMARY
+            max_students = int(data.get('max_students') or 25)
+
+            if not name or not code:
+                return JsonResponse({'error': 'الاسم والكود مطلوبان'}, status=400)
+            if level not in dict(Group.Level.choices):
+                return JsonResponse({'error': 'مرحلة دراسية غير صالحة'}, status=400)
+
+            group = Group.objects.create(
+                name=name, code=code, color=color,
+                max_students=max_students, level=level,
+                event=event
+            )
+            AdminLog.objects.create(action=f'تم إنشاء المجموعة {group}')
+            return JsonResponse({
+                'id': group.pk,
+                'name': group.name,
+                'code': group.code,
+                'color': group.color,
+                'level': group.get_level_display(),
+                'max_students': group.max_students,
+                'points': group.points,
+                'student_count': group.student_count,
+            }, status=201)
+        except Exception as e:
+            return JsonResponse({'error': str(e)}, status=400)
+
+    if request.method == 'PUT' and pk:
+        group = get_object_or_404(Group, pk=pk)
+        try:
+            data = json.loads(request.body)
+            group.name = (data.get('name') or group.name).strip()
+            group.code = (data.get('code') or group.code).strip().upper()
+            group.color = (data.get('color') or group.color).strip()
+            group.level = data.get('level') or group.level
+            group.max_students = int(data.get('max_students') or group.max_students)
+            group.save()
+            AdminLog.objects.create(action=f'تم تعديل المجموعة {group}')
+            return JsonResponse({
+                'id': group.pk,
+                'name': group.name,
+                'code': group.code,
+                'color': group.color,
+                'level': group.get_level_display(),
+                'max_students': group.max_students,
+                'points': group.points,
+                'student_count': group.student_count,
+            })
+        except Exception as e:
+            return JsonResponse({'error': str(e)}, status=400)
+
+    return JsonResponse({'error': 'طريقة غير مسموحة'}, status=405)
 
 
 @login_required
@@ -1957,26 +2358,35 @@ def admin_group_update(request, pk):
 def admin_groups_redistribute(request):
     if not require_admin(request.user):
         return HttpResponseForbidden()
-    
+
     event = Event.get_current()
     if not event:
         messages.error(request, 'لا توجد فعالية نشطة لإعادة توزيع الطلاب عليها.')
         return redirect('dashboard:admin_groups')
-    
+
     primary_groups = list(Group.objects.filter(event=event, level=Group.Level.PRIMARY))
     prep_sec_groups = list(Group.objects.filter(event=event, level=Group.Level.PREP_SEC))
-    
-    # تصنيف الطلاب المسجلين في الفعالية الحالية فقط
+
+    if not primary_groups and not prep_sec_groups:
+        messages.error(request, 'لا توجد مجموعات معرفة لهذه الفعالية.')
+        return redirect('dashboard:admin_groups')
+
+    # جلب الطلاب المسجلين في الفعالية الحالية والذين ليس لهم مجموعة بعد فقط
     all_students = list(Student.objects.filter(
         registrations__event=event,
         registrations__status=StudentRegistration.Status.APPROVED,
         registrations__removed_at__isnull=True,
+        group__isnull=True,
     ).distinct())
-    
+
+    if not all_students:
+        messages.info(request, 'لا يوجد طلاب بدون مجموعة لتوزيعهم. جميع الطلاب لديهم مجموعات بالفعل.')
+        return redirect('dashboard:admin_groups')
+
     primary_students = []
     prep_sec_students = []
     other_students = []
-    
+
     for s in all_students:
         grade = (s.grade or '').lower()
         if 'prim' in grade:
@@ -1984,9 +2394,8 @@ def admin_groups_redistribute(request):
         elif 'prep' in grade or 'sec' in grade:
             prep_sec_students.append(s)
         else:
-            # طلاب بدون مرحلة محددة، سنعتبرهم مع الإعدادي والثانوي مؤقتاً أو حسب المتوفر
             other_students.append(s)
-            
+
     # إذا لم توجد مجموعات من نوع معين، ندمج المجموعات المتاحة
     if not primary_groups and prep_sec_groups:
         prep_sec_students.extend(primary_students)
@@ -1996,84 +2405,78 @@ def admin_groups_redistribute(request):
         primary_students.extend(prep_sec_students)
         prep_sec_students = []
         prep_sec_groups = primary_groups
-    elif not primary_groups and not prep_sec_groups:
-        messages.error(request, 'لا توجد مجموعات معرفة لهذه الفعالية.')
-        return redirect('dashboard:admin_groups')
-        
+
     # دمج الطلاب غير المصنفين مع المرحلة الأكبر
     prep_sec_students.extend(other_students)
-    
-    assignments = [] # قائمة بـ (student, group)
-    
-    # توزيع الابتدائي
-    if primary_students and primary_groups:
-        total_primary_capacity = sum(g.max_students for g in primary_groups)
-        
-        # إذا زاد عدد الطلاب الابتدائي عن سعة مجموعاتهم
-        if len(primary_students) > total_primary_capacity:
-            excess_count = len(primary_students) - total_primary_capacity
-            # نقل الزيادة لطلاب الإعدادي والثانوي
-            prep_sec_students.extend(primary_students[-excess_count:])
-            primary_students = primary_students[:-excess_count]
-            
-        # توزيع الطلاب الابتدائي المتبقين بالتساوي على مجموعات الابتدائي
-        for i, s in enumerate(primary_students):
-            g = primary_groups[i % len(primary_groups)]
-            assignments.append((s, g))
-            
-    # توزيع الإعدادي والثانوي (مع أي زيادة من الابتدائي)
-    if prep_sec_students and prep_sec_groups:
-        for i, s in enumerate(prep_sec_students):
-            g = prep_sec_groups[i % len(prep_sec_groups)]
-            assignments.append((s, g))
-    elif prep_sec_students and primary_groups:
-        # حالة طارئة: لا توجد مجموعات إعدادي/ثانوي، نوزعهم على الابتدائي
-        for i, s in enumerate(prep_sec_students):
-            g = primary_groups[i % len(primary_groups)]
-            assignments.append((s, g))
+
+    # دالة مساعدة لتوزيع الطلاب على مجموعات مع احترام السعة القصوى
+    def distribute_with_capacity(students, groups):
+        result = []
+        if not groups or not students:
+            return result
+
+        # حساب السعة المتبقية لكل مجموعة (الحد الأقصى - الطلاب الحاليين)
+        group_counts = {}
+        for g in groups:
+            group_counts[g.pk] = g.student_count
+
+        # ترتيب المجموعات حسب السعة المتبقية تنازلياً للتوزيع الأكثر اتزاناً
+        def get_remaining(g):
+            return max(0, g.max_students - group_counts[g.pk])
+
+        for s in students:
+            # اختر المجموعة التي لديها أكبر سعة متبقية
+            groups_sorted = sorted(groups, key=get_remaining, reverse=True)
+            target = groups_sorted[0]
+            remaining = get_remaining(target)
+            if remaining <= 0:
+                # كل المجموعات ممتلئة، اربط بأقل مجموعة كثافة (fallback)
+                target = sorted(groups, key=lambda g: group_counts[g.pk])[0]
+            result.append((s, target))
+            group_counts[target.pk] += 1
+        return result
+
+    assignments = []
+    assignments.extend(distribute_with_capacity(primary_students, primary_groups))
+    assignments.extend(distribute_with_capacity(prep_sec_students, prep_sec_groups))
 
     # تنفيذ التحديثات وإرسال الإيميلات
     with transaction.atomic():
-        # تفريغ المجموعات الحالية للفعالية لضمان نظافة التوزيع
-        Student.objects.filter(group__event=event).update(group=None)
-        
         for student, new_group in assignments:
-            old_group = student.group
             student.group = new_group
             student.save(update_fields=['group'])
-            
-            if new_group != old_group and student.email:
-                # إرسال إيميل التحديث
-                subject = 'تحديث مجموعتك بعد إعادة التوزيع في Tech Day – EduTech Egypt'
-                
+
+            if student.email:
+                subject = 'تحديث مجموعتك في Tech Day – EduTech Egypt'
+
                 content_blocks = f"""
                     <div class="td-email-box" style="padding:20px;border-radius:20px;background-color:#0f172a;border:1px solid #1e293b;margin-bottom:20px;text-align:center;">
-                      <p class="td-email-text-main" style="margin:0 0 10px;font-size:14px;color:#94a3b8;">مجموعتك الحالية بعد التوزيع:</p>
+                      <p class="td-email-text-main" style="margin:0 0 10px;font-size:14px;color:#94a3b8;">مجموعتك الحالية:</p>
                       <div class="td-group-badge" style="display:inline-block;padding:8px 20px;border-radius:12px;background-color:#1e293b;color:#ffffff;font-size:18px;font-weight:800;border:1px solid {new_group.color};">
                         {new_group.name} ({new_group.code})
                       </div>
                     </div>
                 """
-                
+
                 html_body = get_styled_email_html(
                     subject=subject,
-                    preview_text=f"إعادة توزيع المجموعات: مجموعتك هي {new_group.name}",
-                    title="🔄 إعادة توزيع المجموعات",
-                    main_text=f"مرحبًا {student.name}، تم تحديث بيانات مجموعتك في الفعالية.",
+                    preview_text=f"تم توزيعك على مجموعة {new_group.name}",
+                    title="🔄 تحديث المجموعة",
+                    main_text=f"مرحبًا {student.name}، تم توزيعك على مجموعة في الفعالية.",
                     content_blocks_html=content_blocks
                 )
-                
+
                 message = EmailMultiAlternatives(
                     subject,
-                    f'مرحبًا {student.name},\n\nتم إعادة توزيعك للمجموعة: {new_group.name}\n\nنتمنى لك التوفيق.',
+                    f'مرحبًا {student.name},\n\nتم توزيعك للمجموعة: {new_group.name}\n\nنتمنى لك التوفيق.',
                     settings.DEFAULT_FROM_EMAIL,
                     [student.email],
                 )
                 message.attach_alternative(html_body, 'text/html')
-                send_email_async(message, 'إشعار إعادة توزيع الطلاب على المجموعات')
+                send_email_async(message, 'إشعار توزيع الطلاب على المجموعات')
 
-    AdminLog.objects.create(action=f'تم إعادة توزيع {len(assignments)} طالب في فعالية {event.name} ({event.location_name})')
-    messages.success(request, f'تم إعادة توزيع {len(assignments)} طالب في الفعالية الحالية بنجاح')
+    AdminLog.objects.create(action=f'تم توزيع {len(assignments)} طالب بدون مجموعة في فعالية {event.name} ({event.location_name})')
+    messages.success(request, f'تم توزيع {len(assignments)} طالب على المجموعات بنجاح')
     return redirect('dashboard:admin_groups')
 
 
@@ -5037,6 +5440,13 @@ def media_proxy(request, file_path):
     parts = normalized.replace('\\', '/').split('/')
     if any(p in {'..', ''} for p in parts):
         raise Http404()
+
+    public_prefixes = ('app_releases/',)
+    is_public = normalized.startswith(public_prefixes)
+    if not is_public:
+        if not request.user.is_authenticated:
+            return redirect_to_login(request.get_full_path())
+
     if not default_storage.exists(normalized):
         raise Http404()
     stream = default_storage.open(normalized, mode='rb')
@@ -5060,16 +5470,12 @@ def admin_smtp_diagnose(request):
 
     started = time_module.monotonic()
     try:
-        # Create a more robust SSL context
+        # Create a robust SSL context
         try:
             import certifi
             context = ssl.create_default_context(cafile=certifi.where())
         except (ImportError, Exception):
             context = ssl.create_default_context()
-        
-        # Check for bypass
-        if os.environ.get('SMTP_INSECURE_SSL', '').strip() == '1':
-            context = ssl._create_unverified_context()
 
         if use_ssl:
             server = smtplib.SMTP_SSL(host=host, port=port, timeout=timeout, context=context)
